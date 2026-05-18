@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RoomState, SearchTrack } from '../types';
+
+const initial: RoomState = {
+  queue: [],
+  current: null,
+  playing: false,
+  currentTime: 0,
+  duration: 0,
+  originalVocal: true,
+};
+
+function wsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (import.meta.env.DEV) {
+    return `${proto}//${window.location.hostname}:3456`;
+  }
+  return `${proto}//${window.location.host}`;
+}
+
+export function useRoom() {
+  const [room, setRoom] = useState<RoomState>(initial);
+  const wsRef = useRef<WebSocket | null>(null);
+  const seekFlagRef = useRef(false);
+
+  const applyRoom = useCallback((data: Partial<RoomState> & RoomState) => {
+    setRoom({
+      queue: data.queue ?? [],
+      current: data.current ?? null,
+      playing: data.playing ?? false,
+      currentTime: data.currentTime ?? 0,
+      duration: data.duration ?? 0,
+      originalVocal: data.originalVocal ?? true,
+    });
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/room')
+      .then((r) => r.json())
+      .then(applyRoom)
+      .catch(() => {});
+
+    const ws = new WebSocket(wsUrl());
+    wsRef.current = ws;
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'sync') {
+          applyRoom(msg.payload);
+        }
+        if (msg.type === 'player') {
+          const p = msg.payload;
+          seekFlagRef.current = !!p.seek;
+          setRoom((prev) => ({
+            ...prev,
+            playing: p.playing ?? prev.playing,
+            currentTime: p.currentTime ?? prev.currentTime,
+            duration: p.duration ?? prev.duration,
+            originalVocal: p.originalVocal ?? prev.originalVocal,
+          }));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    return () => ws.close();
+  }, [applyRoom]);
+
+  const addToQueue = useCallback(async (track: SearchTrack) => {
+    const res = await fetch('/api/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ track }),
+    });
+    const data = await res.json();
+    applyRoom(data);
+  }, [applyRoom]);
+
+  const pinItem = useCallback(async (id: string) => {
+    const res = await fetch(`/api/queue/${id}/pin`, { method: 'POST' });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const removeItem = useCallback(async (id: string) => {
+    const res = await fetch(`/api/queue/${id}`, { method: 'DELETE' });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const playNext = useCallback(async () => {
+    const res = await fetch('/api/player/next', { method: 'POST' });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const replay = useCallback(async () => {
+    const res = await fetch('/api/player/replay', { method: 'POST' });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const seek = useCallback(async (currentTime: number) => {
+    const res = await fetch('/api/player/seek', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentTime }),
+    });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const togglePlay = useCallback(async () => {
+    const playing = !room.playing;
+    await fetch('/api/player/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playing, currentTime: room.currentTime, duration: room.duration }),
+    });
+    setRoom((prev) => ({ ...prev, playing }));
+  }, [room.playing, room.currentTime, room.duration]);
+
+  const toggleVocal = useCallback(async () => {
+    const res = await fetch('/api/player/toggle-vocal', { method: 'POST' });
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const updatePlayerState = useCallback(
+    (patch: { playing?: boolean; currentTime?: number; duration?: number }) => {
+      setRoom((prev) => ({ ...prev, ...patch }));
+      wsRef.current?.send(
+        JSON.stringify({
+          type: 'player',
+          payload: {
+            playing: patch.playing,
+            currentTime: patch.currentTime,
+            duration: patch.duration,
+          },
+        }),
+      );
+      fetch('/api/player/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      }).catch(() => {});
+    },
+    [],
+  );
+
+  return {
+    room,
+    seekFlagRef,
+    addToQueue,
+    pinItem,
+    removeItem,
+    playNext,
+    replay,
+    seek,
+    togglePlay,
+    toggleVocal,
+    updatePlayerState,
+  };
+}
+
+export function formatTime(sec: number) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}

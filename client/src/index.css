@@ -1,0 +1,30 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  background: #e8eaef;
+}
+
+body:has(.display-viewport) {
+  background: #030208;
+}
+
+button {
+  font-family: inherit;
+}
+
+ul {
+  list-style: none;
+}
