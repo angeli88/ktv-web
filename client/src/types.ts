@@ -1,4 +1,4 @@
-export type MusicSource = 'netease' | 'migu' | 'qq' | 'kuwo';
+export type MusicSource = 'netease' | 'qq';
 
 export interface SearchTrack {
   uid: string;
@@ -41,3 +41,34 @@ export interface LrcLine {
 }
 
 export type MobileTab = 'order' | 'remote' | 'queue';
+
+export interface ChartItem {
+  id: string;
+  name: string;
+  cover?: string | null;
+  source: MusicSource;
+}
+
+export interface ArtistItem {
+  id: string;
+  name: string;
+  cover?: string | null;
+  source: MusicSource;
+  mid?: string;
+}
+
+export interface PlaylistItem {
+  id: string;
+  name: string;
+  cover?: string | null;
+  trackCount?: number;
+  source: MusicSource;
+  /** QQ 自建歌单目录 ID，拉取歌曲时需要 */
+  dirid?: number;
+}
+
+export interface PlaylistListResult {
+  mine: PlaylistItem[];
+  recommended: PlaylistItem[];
+  needLogin: boolean;
+}

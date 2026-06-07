@@ -1,13 +1,44 @@
 import express from 'express';
 import { createServer } from 'http';
+import { Readable } from 'stream';
 import { WebSocketServer } from 'ws';
 import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import QRCode from 'qrcode';
+import {
+  fetchArtistList,
+  fetchArtistTracks,
+  fetchChartList,
+  fetchChartTracks,
+  fetchPlaylistList,
+  fetchPlaylistTracks,
+  fetchTrackDetails,
+  musicServicesHealth,
+  prefetchTrackCache,
+  searchTracks,
+} from './musicBridge.js';
+import {
+  getFullLoginStatus,
+  logoutNetease,
+  logoutQQ,
+  neteasePhoneLogin,
+  neteaseQrCheck,
+  neteaseQrStart,
+  neteaseSendCaptcha,
+  qqQrCheck,
+  qqQrStart,
+} from './loginBridge.js';
+import {
+  getMaintenanceStatus,
+  runCredentialMaintenance,
+  startCredentialMaintenance,
+} from './credentialRefresh.js';
+import { getCachedAudioPath } from './mediaCache.js';
+import { startDiscoveryCacheWarmup } from './discoveryPrefetch.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = process.env.PORT || 3456;
+const PORT = process.env.PORT || 5173;
 const isProd = process.env.NODE_ENV === 'production';
 
 /** @type {{ queue: object[]; current: object | null; playing: boolean; currentTime: number; duration: number; originalVocal: boolean }} */
@@ -67,8 +98,304 @@ function broadcastPlayer(extra = {}) {
 const app = express();
 app.use(express.json());
 
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+app.get('/api/health', async (_req, res) => {
+  const music = await musicServicesHealth();
+  res.json({
+    ok: true,
+    music,
+    server: { port: PORT, pid: process.pid },
+  });
+});
+
+function parseMusicSource(raw, fallback = 'netease') {
+  const source = String(raw || fallback).trim();
+  return source === 'qq' ? 'qq' : 'netease';
+}
+
+function musicApiError(res, e) {
+  const msg = String(e?.message || e);
+  const hint =
+    msg.includes('ECONNREFUSED') || msg.includes('fetch failed') || msg.includes('未就绪')
+      ? '音乐 API 未启动，请确认 npm run dev:all 中相关服务已就绪'
+      : msg;
+  res.status(502).json({ error: hint });
+}
+
+app.get('/api/music/charts', async (req, res) => {
+  try {
+    const result = await fetchChartList(parseMusicSource(req.query.source));
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/charts/:id/tracks', async (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  try {
+    const result = await fetchChartTracks(parseMusicSource(req.query.source), req.params.id, page);
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/artists', async (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  try {
+    const result = await fetchArtistList(parseMusicSource(req.query.source), {
+      page,
+      area: req.query.area != null ? Number(req.query.area) : undefined,
+      type: req.query.type != null ? Number(req.query.type) : undefined,
+      sex: req.query.sex != null ? Number(req.query.sex) : undefined,
+      genre: req.query.genre != null ? Number(req.query.genre) : undefined,
+      initial: req.query.initial ? String(req.query.initial) : undefined,
+      index: req.query.index ? String(req.query.index) : undefined,
+    });
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/artists/:id/tracks', async (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  try {
+    const result = await fetchArtistTracks(parseMusicSource(req.query.source), req.params.id, page);
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/playlists', async (req, res) => {
+  try {
+    const result = await fetchPlaylistList(parseMusicSource(req.query.source));
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/playlists/:id/tracks', async (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  const diridRaw = req.query.dirid;
+  const dirid = diridRaw != null && diridRaw !== '' ? Number(diridRaw) : undefined;
+  try {
+    const scope = req.query.scope === 'mine' ? 'mine' : 'recommended';
+    const result = await fetchPlaylistTracks(parseMusicSource(req.query.source), req.params.id, page, {
+      dirid: Number.isFinite(dirid) ? dirid : undefined,
+      scope,
+    });
+    res.json(result);
+  } catch (e) {
+    musicApiError(res, e);
+  }
+});
+
+app.get('/api/music/search', async (req, res) => {
+  const keyword = String(req.query.keyword || '').trim();
+  if (!keyword) {
+    return res.status(400).json({ error: 'keyword required' });
+  }
+  const rawSources = String(req.query.sources || 'netease,qq');
+  const allowed = new Set(['netease', 'qq']);
+  const sources = rawSources.split(',').map((s) => s.trim()).filter((s) => allowed.has(s));
+  if (!sources.length) sources.push('netease', 'qq');
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  try {
+    const result = await searchTracks(keyword, sources, page);
+    res.json(result);
+  } catch (e) {
+    const msg = String(e?.message || e);
+    const hint = msg.includes('ECONNREFUSED') || msg.includes('fetch failed') || msg.includes('未就绪')
+      ? '网易云 API (3000) 未启动，请等待 npm run dev:all 中 ncm 服务就绪'
+      : msg;
+    res.status(502).json({ error: hint });
+  }
+});
+
+app.get('/api/login/status', async (_req, res) => {
+  try {
+    const login = await getFullLoginStatus();
+    res.json({ ...login, maintenance: getMaintenanceStatus() });
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/refresh', async (_req, res) => {
+  try {
+    res.json(await runCredentialMaintenance());
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/netease/captcha', async (req, res) => {
+  const phone = String(req.body?.phone || '').trim();
+  const countrycode = String(req.body?.countrycode || '86');
+  if (!phone) return res.status(400).json({ error: 'phone required' });
+  try {
+    res.json(await neteaseSendCaptcha(phone, countrycode));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/netease/phone', async (req, res) => {
+  const phone = String(req.body?.phone || '').trim();
+  const captcha = String(req.body?.captcha || '').trim();
+  const countrycode = String(req.body?.countrycode || '86');
+  if (!phone || !captcha) {
+    return res.status(400).json({ error: 'phone and captcha required' });
+  }
+  try {
+    res.json(await neteasePhoneLogin(phone, captcha, countrycode));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.get('/api/login/netease/qr', async (_req, res) => {
+  try {
+    res.json(await neteaseQrStart());
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.get('/api/login/netease/qr/check', async (req, res) => {
+  const key = String(req.query.key || '');
+  if (!key) return res.status(400).json({ error: 'key required' });
+  try {
+    res.json(await neteaseQrCheck(key));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/netease/logout', (_req, res) => {
+  res.json(logoutNetease());
+});
+
+app.get('/api/login/qq/qr', async (req, res) => {
+  const loginType = String(req.query.type || 'qq');
+  if (loginType !== 'qq' && loginType !== 'wx') {
+    return res.status(400).json({ error: 'type must be qq or wx' });
+  }
+  try {
+    res.json(await qqQrStart(loginType));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.get('/api/login/qq/qr/check', async (req, res) => {
+  const loginType = String(req.query.type || 'qq');
+  const identifier = String(req.query.identifier || '');
+  if (!identifier) return res.status(400).json({ error: 'identifier required' });
+  try {
+    res.json(await qqQrCheck(loginType, identifier));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/qq/logout', (_req, res) => {
+  res.json(logoutQQ());
+});
+
+const STREAM_HOST_SUFFIXES = [
+  '126.net',
+  'kuwo.cn',
+  'kugou.com',
+  'qqmusic.qq.com',
+  'y.qq.com',
+  'tc.qq.com',
+];
+
+function isAllowedStreamUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return STREAM_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
+}
+
+function toProxyPlayUrl(url) {
+  if (!url) return null;
+  return `/api/music/proxy?url=${encodeURIComponent(url)}`;
+}
+
+app.get('/api/music/cache/:key', (req, res) => {
+  const file = getCachedAudioPath(req.params.key);
+  if (!file) return res.status(404).json({ error: 'cache miss' });
+  res.set('Accept-Ranges', 'bytes');
+  res.sendFile(file);
+});
+
+app.get('/api/music/proxy', async (req, res) => {
+  const url = String(req.query.url || '');
+  if (!isAllowedStreamUrl(url)) {
+    return res.status(400).json({ error: 'invalid stream url' });
+  }
+  const referer = /qq/i.test(url) ? 'https://y.qq.com/' : 'https://music.163.com/';
+  const headers = {
+    Referer: referer,
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  };
+  if (req.headers.range) headers.Range = String(req.headers.range);
+  try {
+    const upstream = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(120000),
+    });
+    res.status(upstream.status);
+    const type = upstream.headers.get('content-type');
+    if (type) res.set('Content-Type', type);
+    const len = upstream.headers.get('content-length');
+    if (len) res.set('Content-Length', len);
+    const range = upstream.headers.get('content-range');
+    if (range) res.set('Content-Range', range);
+    res.set('Accept-Ranges', 'bytes');
+    if (!upstream.body) return res.end();
+    const stream = Readable.fromWeb(upstream.body);
+    const cleanup = () => {
+      stream.destroy();
+    };
+    req.on('close', cleanup);
+    stream.on('error', () => {
+      cleanup();
+      if (!res.headersSent) res.status(502).end();
+      else res.destroy();
+    });
+    res.on('error', cleanup);
+    stream.pipe(res);
+  } catch (e) {
+    if (!res.headersSent) res.status(502).json({ error: String(e) });
+    else res.end();
+  }
+});
+
+app.post('/api/music/details', async (req, res) => {
+  const track = req.body?.track;
+  if (!track?.source || !track?.title) {
+    return res.status(400).json({ error: 'invalid track' });
+  }
+  try {
+    const playable = await fetchTrackDetails(track);
+    if (playable.audioUrl && !playable.audioUrl.startsWith('/api/music/cache/')) {
+      playable.rawAudioUrl = playable.audioUrl;
+      playable.audioUrl = toProxyPlayUrl(playable.audioUrl);
+    }
+    res.json({ track: playable });
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
 });
 
 app.get('/api/room', (_req, res) => {
@@ -85,6 +412,8 @@ app.post('/api/queue', (req, res) => {
     uid: track.uid || genId(),
     source: track.source || 'netease',
     songid: track.songid,
+    qqId: track.qqId,
+    songMid: track.songMid,
     title: track.title,
     artist: track.artist || '',
     album: track.album || '',
@@ -93,14 +422,23 @@ app.post('/api/queue', (req, res) => {
     displayIndex: track.displayIndex,
     addedAt: Date.now(),
   };
+  const wasIdle = !room.current;
   room.queue.push(item);
+  prefetchTrackCache(item);
   if (!room.current) {
     room.current = room.queue.shift() || null;
-    room.playing = !!room.current;
-    room.currentTime = 0;
-    room.duration = 0;
+    if (room.current) {
+      room.playing = true;
+      room.currentTime = 0;
+      room.duration = 0;
+    } else {
+      room.playing = false;
+    }
   }
   syncAll();
+  if (wasIdle && room.current) {
+    broadcastPlayer({ seek: true });
+  }
   res.json({ ok: true, item, ...snapshot() });
 });
 
@@ -132,6 +470,8 @@ app.post('/api/player/next', (_req, res) => {
   room.playing = !!room.current;
   room.currentTime = 0;
   room.duration = 0;
+  if (room.current) prefetchTrackCache(room.current);
+  if (room.queue[0]) prefetchTrackCache(room.queue[0]);
   syncAll();
   res.json(snapshot());
 });
@@ -157,7 +497,8 @@ app.post('/api/player/state', (req, res) => {
   const { playing, currentTime, duration, originalVocal } = req.body || {};
   if (typeof playing === 'boolean') room.playing = playing;
   if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
-    room.currentTime = currentTime;
+    const pausingToZero = playing === false && currentTime === 0 && room.currentTime > 0.5;
+    if (!pausingToZero) room.currentTime = currentTime;
   }
   if (typeof duration === 'number' && duration >= 0) room.duration = duration;
   if (typeof originalVocal === 'boolean') room.originalVocal = originalVocal;
@@ -200,7 +541,10 @@ wss.on('connection', (ws) => {
       if (msg.type === 'player' && msg.payload) {
         const { playing, currentTime, duration, originalVocal } = msg.payload;
         if (typeof playing === 'boolean') room.playing = playing;
-        if (typeof currentTime === 'number') room.currentTime = currentTime;
+        if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
+          const pausingToZero = playing === false && currentTime === 0 && room.currentTime > 0.5;
+          if (!pausingToZero) room.currentTime = currentTime;
+        }
         if (typeof duration === 'number') room.duration = duration;
         if (typeof originalVocal === 'boolean') room.originalVocal = originalVocal;
         broadcastPlayer(msg.payload.seek ? { seek: true } : {});
@@ -219,14 +563,47 @@ if (isProd) {
   });
 }
 
-httpServer.listen(PORT, '0.0.0.0', () => {
-  const lan = getLanIp();
-  console.log(`\n  KTV Web 服务已启动`);
-  console.log(`  大屏: http://localhost:${PORT}/`);
-  console.log(`  手机: http://localhost:${PORT}/mobile`);
-  if (lan) console.log(`  局域网: http://${lan}:${PORT}/`);
-  console.log('');
+function startServer() {
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    const lan = getLanIp();
+    startCredentialMaintenance();
+    startDiscoveryCacheWarmup();
+    console.log(`\n  KTV Web 服务已启动`);
+    console.log(`  大屏: http://localhost:${PORT}/`);
+    console.log(`  手机: http://localhost:${PORT}/mobile`);
+    if (lan) console.log(`  局域网: http://${lan}:${PORT}/`);
+    console.log('');
+  });
+}
+
+httpServer.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`端口 ${PORT} 占用，2 秒后重试...`);
+    setTimeout(() => {
+      httpServer.close(() => startServer());
+    }, 2000);
+    return;
+  }
+  throw err;
 });
+
+function shutdown() {
+  for (const ws of clients) {
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  wss.close();
+  httpServer.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+startServer();
 
 function getLanIp() {
   try {

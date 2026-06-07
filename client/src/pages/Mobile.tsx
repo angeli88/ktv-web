@@ -1,23 +1,75 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { formatTime, useRoom } from '../hooks/useRoom';
-import { searchTracks } from '../lib/musicApi';
-import type { MobileTab, MusicSource, SearchTrack } from '../types';
+import {
+  fetchArtistList,
+  fetchArtistTracks,
+  fetchChartList,
+  fetchChartTracks,
+  fetchPlaylistList,
+  fetchPlaylistTracks,
+  searchTracks,
+} from '../lib/musicApi';
+import type {
+  ArtistItem,
+  ChartItem,
+  MobileTab,
+  MusicSource,
+  PlaylistItem,
+  SearchTrack,
+} from '../types';
 import './Mobile.css';
 
 const SOURCE_LABEL: Record<MusicSource, string> = {
   netease: '网易',
-  migu: '咪咕',
   qq: 'QQ',
-  kuwo: '酷我',
 };
+
+type OrderPanel =
+  | { kind: 'charts' }
+  | { kind: 'artists' }
+  | { kind: 'playlists'; needLogin: boolean }
+  | { kind: 'artist'; artist: ArtistItem }
+  | { kind: 'playlist'; playlist: PlaylistItem; scope: 'mine' | 'recommended' };
+
+const FEATURED_CHART_RE = /热歌|飙升|新歌|流行|抖音|巅峰/;
 
 export function Mobile() {
   const { room, addToQueue, pinItem, removeItem, playNext, replay, seek, togglePlay, toggleVocal } =
     useRoom();
   const [tab, setTab] = useState<MobileTab>('remote');
   const [keyword, setKeyword] = useState('');
+  const [searchSources, setSearchSources] = useState<MusicSource[]>(['netease', 'qq']);
   const [results, setResults] = useState<SearchTrack[]>([]);
   const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [searchPage, setSearchPage] = useState(1);
+  const [orderMode, setOrderMode] = useState<'browse' | 'search'>('browse');
+  const [browseSource, setBrowseSource] = useState<MusicSource>('netease');
+  const [orderPanel, setOrderPanel] = useState<OrderPanel | null>(null);
+  const [charts, setCharts] = useState<ChartItem[]>([]);
+  const [activeChartId, setActiveChartId] = useState<string | null>(null);
+  const [browseTracks, setBrowseTracks] = useState<SearchTrack[]>([]);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseLoadingMore, setBrowseLoadingMore] = useState(false);
+  const [browsePage, setBrowsePage] = useState(1);
+  const [browseHasMore, setBrowseHasMore] = useState(false);
+  const [artists, setArtists] = useState<ArtistItem[]>([]);
+  const [artistPage, setArtistPage] = useState(1);
+  const [artistHasMore, setArtistHasMore] = useState(false);
+  const [artistLoading, setArtistLoading] = useState(false);
+  const [minePlaylists, setMinePlaylists] = useState<PlaylistItem[]>([]);
+  const [recommendedPlaylists, setRecommendedPlaylists] = useState<PlaylistItem[]>([]);
+  const [playlistNeedLogin, setPlaylistNeedLogin] = useState(false);
+  const [playlistsLoading, setPlaylistsLoading] = useState(false);
+  const [panelTracks, setPanelTracks] = useState<SearchTrack[]>([]);
+  const [panelLoading, setPanelLoading] = useState(false);
+  const [panelLoadingMore, setPanelLoadingMore] = useState(false);
+  const [panelPage, setPanelPage] = useState(1);
+  const [panelHasMore, setPanelHasMore] = useState(false);
+  const contentRef = useRef<HTMLElement>(null);
+  const loadMoreRef = useRef<HTMLLIElement>(null);
   const [toast, setToast] = useState('');
   const [showTuning, setShowTuning] = useState(false);
   const [seeking, setSeeking] = useState(false);
@@ -32,26 +84,306 @@ export function Mobile() {
     setTimeout(() => setToast(''), 2200);
   };
 
+  const toggleSearchSource = (source: MusicSource) => {
+    setSearchSources((prev) => {
+      if (prev.includes(source)) {
+        const next = prev.filter((s) => s !== source);
+        return next.length ? next : prev;
+      }
+      return [...prev, source];
+    });
+  };
+
   const handleSearch = async (e?: FormEvent) => {
     e?.preventDefault();
     const kw = keyword.trim();
-    if (!kw) return;
+    if (!kw) {
+      setOrderMode('browse');
+      setResults([]);
+      return;
+    }
+    if (!searchSources.length) {
+      showToast('请至少选择一个搜索源');
+      return;
+    }
+    setOrderMode('search');
+    setOrderPanel(null);
     setSearching(true);
     try {
-      const tracks = await searchTracks(kw);
+      const { tracks, hasMore: more } = await searchTracks(kw, searchSources, 1);
       setResults(tracks);
+      setSearchPage(1);
+      setHasMore(more);
       if (!tracks.length) showToast('未找到相关歌曲');
-    } catch {
-      showToast('搜索失败，请稍后重试');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '搜索失败，请稍后重试');
     } finally {
       setSearching(false);
     }
   };
 
+  const loadMore = useCallback(async () => {
+    const kw = keyword.trim();
+    if (!kw || !hasMore || searching || loadingMore || !searchSources.length) return;
+    setLoadingMore(true);
+    try {
+      const nextPage = searchPage + 1;
+      const { tracks, hasMore: more } = await searchTracks(kw, searchSources, nextPage);
+      setResults((prev) => {
+        const seen = new Set(prev.map((t) => t.uid));
+        return [...prev, ...tracks.filter((t) => !seen.has(t.uid))];
+      });
+      setSearchPage(nextPage);
+      setHasMore(more);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '加载更多失败');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [keyword, hasMore, searching, loadingMore, searchSources, searchPage]);
+
+  const loadBrowseTracks = useCallback(
+    async (chartId: string, page: number, append: boolean) => {
+      if (page === 1) setBrowseLoading(true);
+      else setBrowseLoadingMore(true);
+      try {
+        const { tracks, hasMore: more, error } = await fetchChartTracks(browseSource, chartId, page);
+        if (error && page === 1) showToast(error);
+        setBrowseTracks((prev) => {
+          if (!append) return tracks;
+          const seen = new Set(prev.map((t) => t.uid));
+          return [...prev, ...tracks.filter((t) => !seen.has(t.uid))];
+        });
+        setBrowsePage(page);
+        setBrowseHasMore(more);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '加载榜单失败');
+      } finally {
+        setBrowseLoading(false);
+        setBrowseLoadingMore(false);
+      }
+    },
+    [browseSource],
+  );
+
+  const loadBrowseMore = useCallback(async () => {
+    if (!activeChartId || !browseHasMore || browseLoading || browseLoadingMore) return;
+    await loadBrowseTracks(activeChartId, browsePage + 1, true);
+  }, [activeChartId, browseHasMore, browseLoading, browseLoadingMore, browsePage, loadBrowseTracks]);
+
+  const loadPanelTracks = useCallback(
+    async (panel: OrderPanel, page: number, append: boolean) => {
+      if (panel.kind !== 'artist' && panel.kind !== 'playlist') return;
+      if (page === 1) setPanelLoading(true);
+      else setPanelLoadingMore(true);
+      try {
+        const result =
+          panel.kind === 'artist'
+            ? await fetchArtistTracks(panel.artist.source, panel.artist.id, page)
+            : await fetchPlaylistTracks(panel.playlist.source, panel.playlist.id, page, {
+                dirid: panel.playlist.dirid,
+                scope: panel.scope,
+              });
+        if (result.error && page === 1) showToast(result.error);
+        setPanelTracks((prev) => {
+          if (!append) return result.tracks;
+          const seen = new Set(prev.map((t) => t.uid));
+          return [...prev, ...result.tracks.filter((t) => !seen.has(t.uid))];
+        });
+        setPanelPage(page);
+        setPanelHasMore(result.hasMore);
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '加载失败');
+      } finally {
+        setPanelLoading(false);
+        setPanelLoadingMore(false);
+      }
+    },
+    [],
+  );
+
+  const loadPanelMore = useCallback(async () => {
+    if (!orderPanel || panelLoading || panelLoadingMore || !panelHasMore) return;
+    if (orderPanel.kind !== 'artist' && orderPanel.kind !== 'playlist') return;
+    await loadPanelTracks(orderPanel, panelPage + 1, true);
+  }, [orderPanel, panelLoading, panelLoadingMore, panelHasMore, panelPage, loadPanelTracks]);
+
+  const openArtists = async () => {
+    setOrderPanel({ kind: 'artists' });
+    setArtistLoading(true);
+    try {
+      const { artists: list, hasMore } = await fetchArtistList(browseSource, 1);
+      setArtists(list);
+      setArtistPage(1);
+      setArtistHasMore(hasMore);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '加载歌手失败');
+    } finally {
+      setArtistLoading(false);
+    }
+  };
+
+  const openPlaylists = async () => {
+    setPlaylistsLoading(true);
+    try {
+      const { mine, recommended, needLogin } = await fetchPlaylistList(browseSource);
+      setMinePlaylists(mine);
+      setRecommendedPlaylists(recommended);
+      setPlaylistNeedLogin(needLogin);
+      setOrderPanel({ kind: 'playlists', needLogin });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '加载歌单失败');
+    } finally {
+      setPlaylistsLoading(false);
+    }
+  };
+
+  const switchBrowseSource = useCallback((source: MusicSource) => {
+    setBrowseSource((prev) => (prev === source ? prev : source));
+  }, []);
+
+  useEffect(() => {
+    setActiveChartId(null);
+    setBrowseTracks([]);
+    setBrowsePage(1);
+    setBrowseHasMore(false);
+  }, [browseSource]);
+
+  const selectChart = (chart: ChartItem) => {
+    if (chart.source !== browseSource) return;
+    setActiveChartId(chart.id);
+    setOrderPanel(null);
+    setOrderMode('browse');
+    contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const selectArtist = (artist: ArtistItem) => {
+    setOrderPanel({ kind: 'artist', artist });
+    setPanelTracks([]);
+    setPanelPage(1);
+    setPanelHasMore(false);
+  };
+
+  const selectPlaylist = (playlist: PlaylistItem, scope: 'mine' | 'recommended') => {
+    setOrderPanel({ kind: 'playlist', playlist, scope });
+    setPanelTracks([]);
+    setPanelPage(1);
+    setPanelHasMore(false);
+  };
+
+  const panelBack = () => {
+    if (!orderPanel) return;
+    if (orderPanel.kind === 'artist') {
+      setOrderPanel({ kind: 'artists' });
+      return;
+    }
+    if (orderPanel.kind === 'playlist') {
+      setOrderPanel({ kind: 'playlists', needLogin: playlistNeedLogin });
+      return;
+    }
+    setOrderPanel(null);
+  };
+
+  useEffect(() => {
+    if (tab !== 'order') return;
+    let cancelled = false;
+    setCharts([]);
+    (async () => {
+      try {
+        const list = await fetchChartList(browseSource);
+        if (cancelled) return;
+        setCharts(list);
+        const featured = list.filter((c) => FEATURED_CHART_RE.test(c.name)).slice(0, 6);
+        const pick = featured[0] || list[0];
+        if (pick) setActiveChartId(pick.id);
+        else setActiveChartId(null);
+      } catch {
+        if (!cancelled) {
+          setCharts([]);
+          setActiveChartId(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, browseSource]);
+
+  useEffect(() => {
+    if (tab !== 'order' || orderMode !== 'browse' || !activeChartId || orderPanel) return;
+    if (!charts.some((c) => c.id === activeChartId && c.source === browseSource)) return;
+    loadBrowseTracks(activeChartId, 1, false);
+  }, [tab, orderMode, activeChartId, orderPanel, browseSource, charts, loadBrowseTracks]);
+
+  useEffect(() => {
+    if (!orderPanel) return;
+    if (orderPanel.kind === 'artist' || orderPanel.kind === 'playlist') {
+      loadPanelTracks(orderPanel, 1, false);
+    }
+  }, [orderPanel, loadPanelTracks]);
+
+  const listHasMore =
+    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+      ? panelHasMore
+      : orderMode === 'search'
+        ? hasMore
+        : browseHasMore;
+  const listLength =
+    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+      ? panelTracks.length
+      : orderMode === 'search'
+        ? results.length
+        : browseTracks.length;
+  const listLoadMore =
+    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+      ? loadPanelMore
+      : orderMode === 'search'
+        ? loadMore
+        : loadBrowseMore;
+  const listLoadingMore =
+    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+      ? panelLoadingMore
+      : orderMode === 'search'
+        ? loadingMore
+        : browseLoadingMore;
+
+  useEffect(() => {
+    if (tab !== 'order' || !listHasMore || listLength === 0) return;
+    const root = contentRef.current;
+    const target = loadMoreRef.current;
+    if (!root || !target) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) listLoadMore();
+      },
+      { root, rootMargin: '120px' },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [tab, listHasMore, listLength, listLoadMore]);
+
+  const featuredCharts = charts.filter((c) => FEATURED_CHART_RE.test(c.name)).slice(0, 8);
+  const chartTabs = featuredCharts.length ? featuredCharts : charts.slice(0, 6);
+
+  const renderTrackRows = (tracks: SearchTrack[], showRank = false) =>
+    tracks.map((t, idx) => (
+      <li key={t.uid} className="track-item">
+        {showRank && <span className="track-rank">{idx + 1}</span>}
+        <div className="track-info">
+          <span className="track-title">{t.title}</span>
+          <span className="track-artist">{t.artist}</span>
+        </div>
+        <span className={`source-tag source-${t.source}`}>{SOURCE_LABEL[t.source]}</span>
+        <button type="button" className="btn-add" onClick={() => handleAdd(t)}>
+          点歌
+        </button>
+      </li>
+    ));
+
   const handleAdd = async (track: SearchTrack) => {
     await addToQueue(track);
     showToast(`已点歌：${track.title}`);
-    setTab('queue');
   };
 
   const nextSong = room.queue[0];
@@ -75,7 +407,13 @@ export function Mobile() {
 
   return (
     <div className="mobile-app">
-      <main className="mobile-content">
+      <header className="mobile-topbar">
+        <span className="mobile-topbar-title">KTV 点歌</span>
+        <Link to="/settings" className="mobile-settings-link" title="账号登录">
+          登录
+        </Link>
+      </header>
+      <main className="mobile-content" ref={contentRef}>
         {tab === 'remote' && (
           <div className="tab-remote">
             <div className="status-card">
@@ -139,7 +477,12 @@ export function Mobile() {
                 <span className="action-icon icon-vocal">♪</span>
                 <span>{room.originalVocal ? '原唱' : '伴唱'}</span>
               </button>
-              <button type="button" className="action-card action-play" onClick={() => togglePlay()} disabled={!room.current}>
+              <button
+                type="button"
+                className="action-card action-play"
+                onClick={() => togglePlay(displayTime)}
+                disabled={!room.current}
+              >
                 <span className="action-icon icon-play">{room.playing ? '⏸' : '▶'}</span>
                 <span>{room.playing ? '暂停' : '开始'}</span>
               </button>
@@ -147,6 +490,17 @@ export function Mobile() {
                 <span className="action-icon icon-tune">🎚</span>
                 <span>调音</span>
               </button>
+              {room.current ? (
+                <Link to="/mobile/lyrics" className="action-card action-lyrics">
+                  <span className="action-icon icon-lyrics">📝</span>
+                  <span>歌词</span>
+                </Link>
+              ) : (
+                <span className="action-card action-lyrics disabled" aria-disabled>
+                  <span className="action-icon icon-lyrics">📝</span>
+                  <span>歌词</span>
+                </span>
+              )}
             </div>
 
             {showTuning && (
@@ -171,35 +525,281 @@ export function Mobile() {
 
         {tab === 'order' && (
           <div className="tab-order">
-            <form className="search-form" onSubmit={handleSearch}>
+            <form className="order-search-form" onSubmit={handleSearch}>
+              <span className="order-search-icon" aria-hidden>
+                🔍
+              </span>
               <input
                 type="search"
-                placeholder="歌名 / 歌手"
+                placeholder="搜索歌曲、歌手、歌单"
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
                 autoComplete="off"
               />
-              <button type="submit" disabled={searching}>
-                {searching ? '…' : '搜索'}
-              </button>
-            </form>
-            <ul className="track-list">
-              {results.length === 0 && !searching && (
-                <li className="list-hint">输入关键词搜索歌曲</li>
+              {keyword && (
+                <button
+                  type="button"
+                  className="order-search-clear"
+                  onClick={() => {
+                    setKeyword('');
+                    setOrderMode('browse');
+                    setResults([]);
+                  }}
+                  aria-label="清除搜索"
+                >
+                  ×
+                </button>
               )}
-              {results.map((t) => (
-                <li key={t.uid} className="track-item">
-                  <div className="track-info">
-                    <span className="track-title">{t.title}</span>
-                    <span className="track-artist">{t.artist}</span>
+            </form>
+
+            {orderMode === 'search' && (
+              <div className="source-filter">
+                <span className="source-filter-label">搜索源</span>
+                <div className="source-filter-chips">
+                  {(['netease', 'qq'] as const).map((source) => (
+                    <button
+                      key={source}
+                      type="button"
+                      className={`source-chip source-chip-${source} ${searchSources.includes(source) ? 'active' : ''}`}
+                      onClick={() => toggleSearchSource(source)}
+                    >
+                      {SOURCE_LABEL[source]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {orderMode === 'browse' && !orderPanel && (
+              <>
+                <div className="browse-source-row">
+                  <span className="browse-source-label">曲库</span>
+                  <div className="source-filter-chips">
+                    {(['netease', 'qq'] as const).map((source) => (
+                      <button
+                        key={source}
+                        type="button"
+                        className={`source-chip source-chip-${source} ${browseSource === source ? 'active' : ''}`}
+                        onClick={() => switchBrowseSource(source)}
+                      >
+                        {SOURCE_LABEL[source]}
+                      </button>
+                    ))}
                   </div>
-                  <span className={`source-tag source-${t.source}`}>{SOURCE_LABEL[t.source]}</span>
-                  <button type="button" className="btn-add" onClick={() => handleAdd(t)}>
-                    点歌
+                </div>
+
+                <div className="order-categories">
+                  <button type="button" className="order-category" onClick={() => setOrderPanel({ kind: 'charts' })}>
+                    <span className="order-category-icon icon-chart">👑</span>
+                    <span>排行榜</span>
                   </button>
-                </li>
-              ))}
-            </ul>
+                  <button type="button" className="order-category" onClick={openArtists}>
+                    <span className="order-category-icon icon-artist">🎤</span>
+                    <span>歌手</span>
+                  </button>
+                  <button type="button" className="order-category" onClick={openPlaylists} disabled={playlistsLoading}>
+                    <span className="order-category-icon icon-playlist">📋</span>
+                    <span>歌单</span>
+                  </button>
+                </div>
+
+                {chartTabs.length > 0 && (
+                  <div className="chart-tabs" role="tablist">
+                    {chartTabs.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="tab"
+                        className={`chart-tab ${activeChartId === c.id ? 'active' : ''}`}
+                        onClick={() => setActiveChartId(c.id)}
+                      >
+                        {c.name.replace(/榜$/, '')}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {orderPanel && (
+              <div className="order-panel-head">
+                <button type="button" className="order-panel-back" onClick={panelBack}>
+                  ← 返回
+                </button>
+                <span className="order-panel-title">
+                  {orderPanel.kind === 'charts' && '全部榜单'}
+                  {orderPanel.kind === 'artists' && '歌手列表'}
+                  {orderPanel.kind === 'playlists' && '歌单'}
+                  {orderPanel.kind === 'artist' && orderPanel.artist.name}
+                  {orderPanel.kind === 'playlist' && orderPanel.playlist.name}
+                </span>
+              </div>
+            )}
+
+            {orderPanel?.kind === 'charts' && (
+              <ul className="chart-grid">
+                {charts.map((c) => (
+                  <li key={c.id}>
+                    <button type="button" className="chart-card" onClick={() => selectChart(c)}>
+                      {c.cover ? (
+                        <img src={c.cover} alt="" className="chart-card-cover" loading="lazy" />
+                      ) : (
+                        <span className="chart-card-cover chart-card-placeholder">♪</span>
+                      )}
+                      <span className="chart-card-name">{c.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {orderPanel?.kind === 'artists' && (
+              <ul className="artist-grid">
+                {artistLoading && <li className="list-hint">加载中…</li>}
+                {!artistLoading && artists.length === 0 && <li className="list-hint">暂无歌手</li>}
+                {artists.map((a) => (
+                  <li key={a.id}>
+                    <button type="button" className="artist-card" onClick={() => selectArtist(a)}>
+                      {a.cover ? (
+                        <img src={a.cover} alt="" className="artist-avatar" loading="lazy" />
+                      ) : (
+                        <span className="artist-avatar artist-avatar-placeholder">🎵</span>
+                      )}
+                      <span className="artist-name">{a.name}</span>
+                    </button>
+                  </li>
+                ))}
+                {artistHasMore && !artistLoading && (
+                  <li className="list-hint list-load-more">
+                    <button
+                      type="button"
+                      className="btn-load-more"
+                      onClick={async () => {
+                        const next = artistPage + 1;
+                        try {
+                          const { artists: more, hasMore } = await fetchArtistList(browseSource, next);
+                          setArtists((prev) => {
+                            const seen = new Set(prev.map((x) => x.id));
+                            return [...prev, ...more.filter((x) => !seen.has(x.id))];
+                          });
+                          setArtistPage(next);
+                          setArtistHasMore(hasMore);
+                        } catch (e) {
+                          showToast(e instanceof Error ? e.message : '加载失败');
+                        }
+                      }}
+                    >
+                      加载更多歌手
+                    </button>
+                  </li>
+                )}
+              </ul>
+            )}
+
+            {orderPanel?.kind === 'playlists' && (
+              <>
+                {orderPanel.needLogin && (
+                  <p className="playlist-login-hint">
+                    登录{browseSource === 'qq' ? ' QQ 音乐' : '网易云'}后可查看「我的歌单」。
+                    <Link to="/settings">去登录</Link>
+                  </p>
+                )}
+                {playlistsLoading && <p className="list-hint">加载中…</p>}
+                {!playlistsLoading && (
+                  <>
+                    <h3 className="playlist-section-title">我的歌单</h3>
+                    {minePlaylists.length === 0 ? (
+                      <p className="playlist-section-empty">
+                        {orderPanel.needLogin ? '登录后显示' : '暂无歌单'}
+                      </p>
+                    ) : (
+                      <ul className="playlist-grid">
+                        {minePlaylists.map((p) => (
+                          <li key={`mine-${p.id}`}>
+                            <button type="button" className="playlist-card" onClick={() => selectPlaylist(p, 'mine')}>
+                              {p.cover ? (
+                                <img src={p.cover} alt="" className="playlist-cover" loading="lazy" />
+                              ) : (
+                                <span className="playlist-cover playlist-cover-placeholder">📀</span>
+                              )}
+                              <span className="playlist-name">{p.name}</span>
+                              {p.trackCount != null && (
+                                <span className="playlist-count">{p.trackCount} 首</span>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <h3 className="playlist-section-title">推荐歌单</h3>
+                    {recommendedPlaylists.length === 0 ? (
+                      <p className="playlist-section-empty">暂无推荐歌单</p>
+                    ) : (
+                      <ul className="playlist-grid">
+                        {recommendedPlaylists.map((p) => (
+                          <li key={`rec-${p.id}`}>
+                            <button
+                              type="button"
+                              className="playlist-card"
+                              onClick={() => selectPlaylist(p, 'recommended')}
+                            >
+                              {p.cover ? (
+                                <img src={p.cover} alt="" className="playlist-cover" loading="lazy" />
+                              ) : (
+                                <span className="playlist-cover playlist-cover-placeholder">📀</span>
+                              )}
+                              <span className="playlist-name">{p.name}</span>
+                              {p.trackCount != null && (
+                                <span className="playlist-count">{p.trackCount} 首</span>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+
+            {(!orderPanel ||
+              orderPanel.kind === 'artist' ||
+              orderPanel.kind === 'playlist' ||
+              orderMode === 'search') && (
+              <ul className="track-list">
+                {orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist' ? (
+                  <>
+                    {panelLoading && <li className="list-hint">加载中…</li>}
+                    {!panelLoading && panelTracks.length === 0 && <li className="list-hint">暂无歌曲</li>}
+                    {renderTrackRows(panelTracks, true)}
+                  </>
+                ) : orderMode === 'search' ? (
+                  <>
+                    {results.length === 0 && !searching && (
+                      <li className="list-hint">输入关键词搜索歌曲</li>
+                    )}
+                    {searching && <li className="list-hint">搜索中…</li>}
+                    {renderTrackRows(results)}
+                  </>
+                ) : (
+                  <>
+                    {browseLoading && <li className="list-hint">加载中…</li>}
+                    {!browseLoading && browseTracks.length === 0 && (
+                      <li className="list-hint">暂无榜单歌曲</li>
+                    )}
+                    {renderTrackRows(browseTracks, true)}
+                  </>
+                )}
+                {listLength > 0 && listHasMore && (
+                  <li ref={loadMoreRef} className="list-hint list-load-more">
+                    {listLoadingMore ? '加载中…' : '继续下滑加载更多'}
+                  </li>
+                )}
+                {listLength > 0 && !listHasMore && (
+                  <li className="list-hint">已加载全部</li>
+                )}
+              </ul>
+            )}
           </div>
         )}
 

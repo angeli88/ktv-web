@@ -1,0 +1,13 @@
+diff --git a/app.js b/app.js
+index 1c662e0..a6a488e 100755
+--- a/app.js
++++ b/app.js
+@@ -12,7 +12,7 @@ async function start() {
+   const generateConfig = require('./generateConfig')
+   await generateConfig()
+   require('./server').serveNcmApi({
+-    checkVersion: true,
++    checkVersion: process.env.NCM_CHECK_VERSION !== 'false',
+   })
+ }
+ start()

@@ -1,0 +1,58 @@
+services:
+  ncm-api:
+    build: ./services/api-enhanced
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      NCM_CHECK_VERSION: "false"
+      ENABLE_GENERAL_UNBLOCK: "true"
+      ENABLE_FLAC: "true"
+      CORS_ALLOW_ORIGIN: "*"
+      http_proxy: ""
+      https_proxy: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      no_proxy: ""
+      NO_PROXY: ""
+    restart: unless-stopped
+    networks:
+      - ktv
+
+  qq-api:
+    build:
+      context: ./services/QQMusicApi
+      dockerfile: web/Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./services/QQMusicApi/web/data:/app/web/data
+      - ./config/qq-api.toml:/app/web/config.toml:ro
+    restart: unless-stopped
+    networks:
+      - ktv
+
+  ktv-web:
+    build: .
+    ports:
+      - "5173:5173"
+    environment:
+      NODE_ENV: production
+      PORT: 5173
+      NCM_API_URL: http://ncm-api:3000
+      QQ_API_URL: http://qq-api:8080
+      QQ_PYTHON: python3
+      QQ_PYTHONPATH: /app/qqmusic_api
+      CREDENTIAL_CHECK_INTERVAL_MS: "1800000"
+    volumes:
+      - ./server/data:/app/server/data
+    depends_on:
+      - ncm-api
+      - qq-api
+    restart: unless-stopped
+    networks:
+      - ktv
+
+networks:
+  ktv:
+    driver: bridge

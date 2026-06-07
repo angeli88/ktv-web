@@ -35,9 +35,13 @@ export function useRoom() {
   }, []);
 
   useEffect(() => {
+    const wsSyncedRef = { current: false };
+
     fetch('/api/room')
       .then((r) => r.json())
-      .then(applyRoom)
+      .then((data) => {
+        if (!wsSyncedRef.current) applyRoom(data);
+      })
       .catch(() => {});
 
     const ws = new WebSocket(wsUrl());
@@ -46,6 +50,7 @@ export function useRoom() {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'sync') {
+          wsSyncedRef.current = true;
           applyRoom(msg.payload);
         }
         if (msg.type === 'player') {
@@ -105,15 +110,36 @@ export function useRoom() {
     applyRoom(await res.json());
   }, [applyRoom]);
 
-  const togglePlay = useCallback(async () => {
-    const playing = !room.playing;
-    await fetch('/api/player/state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ playing, currentTime: room.currentTime, duration: room.duration }),
-    });
-    setRoom((prev) => ({ ...prev, playing }));
-  }, [room.playing, room.currentTime, room.duration]);
+  const togglePlay = useCallback(
+    async (currentTimeOverride?: number) => {
+      const playing = !room.playing;
+      const body: Record<string, unknown> = { playing, duration: room.duration };
+      if (typeof currentTimeOverride === 'number' && Number.isFinite(currentTimeOverride)) {
+        body.currentTime = currentTimeOverride;
+      } else if (playing && room.currentTime > 0) {
+        body.currentTime = room.currentTime;
+      }
+      const res = await fetch('/api/player/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      setRoom((prev) => ({
+        ...prev,
+        playing: typeof data.playing === 'boolean' ? data.playing : playing,
+        currentTime:
+          typeof data.currentTime === 'number' && Number.isFinite(data.currentTime)
+            ? data.currentTime
+            : prev.currentTime,
+        duration:
+          typeof data.duration === 'number' && Number.isFinite(data.duration)
+            ? data.duration
+            : prev.duration,
+      }));
+    },
+    [room.playing, room.currentTime, room.duration],
+  );
 
   const toggleVocal = useCallback(async () => {
     const res = await fetch('/api/player/toggle-vocal', { method: 'POST' });
@@ -122,22 +148,24 @@ export function useRoom() {
 
   const updatePlayerState = useCallback(
     (patch: { playing?: boolean; currentTime?: number; duration?: number }) => {
-      setRoom((prev) => ({ ...prev, ...patch }));
-      wsRef.current?.send(
-        JSON.stringify({
-          type: 'player',
-          payload: {
-            playing: patch.playing,
-            currentTime: patch.currentTime,
-            duration: patch.duration,
-          },
-        }),
-      );
-      fetch('/api/player/state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      }).catch(() => {});
+      setRoom((prev) => {
+        const next = {
+          ...prev,
+          playing: patch.playing ?? prev.playing,
+          currentTime: patch.currentTime ?? prev.currentTime,
+          duration: patch.duration ?? prev.duration,
+        };
+        const payload: Record<string, unknown> = { playing: next.playing };
+        if (patch.currentTime !== undefined) payload.currentTime = patch.currentTime;
+        if (patch.duration !== undefined) payload.duration = patch.duration;
+        wsRef.current?.send(JSON.stringify({ type: 'player', payload }));
+        fetch('/api/player/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }).catch(() => {});
+        return next;
+      });
     },
     [],
   );

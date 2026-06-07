@@ -1,0 +1,15 @@
+node_modules
+client/node_modules
+client/dist
+server/node_modules
+server/data
+.git
+.github
+.env
+*.log
+.DS_Store
+services/api-enhanced/node_modules
+services/QQMusicApi/.venv
+services/QQMusicApi/web/data
+services/QQMusicApi/.git
+services/api-enhanced/.git

@@ -8,9 +8,11 @@ interface Props {
   currentTime: number;
   title: string;
   artist: string;
+  /** 大屏模式：未高亮行更大 */
+  variant?: 'default' | 'display';
 }
 
-export function LyricsScroller({ lrc, currentTime, title, artist }: Props) {
+export function LyricsScroller({ lrc, currentTime, title, artist, variant = 'default' }: Props) {
   const lines: LrcLine[] = useMemo(() => (lrc ? parseLrc(lrc) : []), [lrc]);
   const activeIdx = findActiveLineIndex(lines, currentTime);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -24,8 +26,12 @@ export function LyricsScroller({ lrc, currentTime, title, artist }: Props) {
       const h = container.clientHeight;
       const w = container.clientWidth;
       const base = Math.min(w, h) / 1080;
-      const lineSize = Math.max(18, Math.min(56, 32 * base * 2.2));
-      const activeSize = Math.max(28, Math.min(96, 52 * base * 2.2));
+      const isDisplay = variant === 'display';
+      const lineBase = isDisplay ? 40 : 32;
+      const lineMax = isDisplay ? 68 : 56;
+      const lineMin = isDisplay ? 20 : 16;
+      const lineSize = Math.max(lineMin, Math.min(lineMax, lineBase * base * 2.2));
+      const activeSize = Math.max(22, Math.min(96, 52 * base * 2.2));
       const spacer = Math.max(80, h * 0.38);
       container.style.setProperty('--lyrics-line-size', `${lineSize}px`);
       container.style.setProperty('--lyrics-active-size', `${activeSize}px`);
@@ -36,7 +42,7 @@ export function LyricsScroller({ lrc, currentTime, title, artist }: Props) {
     const ro = new ResizeObserver(updateScale);
     ro.observe(container);
     return () => ro.disconnect();
-  }, []);
+  }, [lines.length, variant]);
 
   useEffect(() => {
     const el = activeRef.current;

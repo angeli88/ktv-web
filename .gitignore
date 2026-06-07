@@ -1,6 +1,10 @@
 node_modules/
 client/dist/
+services/api-enhanced/node_modules/
+services/QQMusicApi/.venv/
+services/QQMusicApi/web/data/
 .DS_Store
 *.log
 .env
 *.tsbuildinfo
+server/data/

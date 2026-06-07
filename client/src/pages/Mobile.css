@@ -9,6 +9,27 @@
   font-family: 'Noto Sans SC', -apple-system, system-ui, sans-serif;
 }
 
+.mobile-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 0;
+}
+
+.mobile-topbar-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mobile-settings-link {
+  font-size: 14px;
+  color: #5c6bc0;
+  text-decoration: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(92, 107, 192, 0.1);
+}
+
 .mobile-content {
   flex: 1;
   overflow-y: auto;
@@ -175,7 +196,7 @@
 
 .control-row-sub {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 12px;
 }
 
@@ -224,6 +245,19 @@
   font-size: 1.4rem;
 }
 
+.icon-lyrics {
+  color: #7c5cbf;
+}
+
+.action-lyrics {
+  text-decoration: none;
+}
+
+.action-lyrics.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 .icon-tune {
   color: #4a90e2;
 }
@@ -254,31 +288,405 @@
 }
 
 /* —— 点歌页 —— */
-.tab-order .search-form {
+.order-search-form {
   display: flex;
+  align-items: center;
   gap: 8px;
+  margin-bottom: 14px;
+  padding: 0 14px;
+  background: #fff;
+  border-radius: 999px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.order-search-icon {
+  font-size: 0.95rem;
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.order-search-form input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 13px 0;
+  font-size: 0.92rem;
+  outline: none;
+}
+
+.order-search-clear {
+  border: none;
+  background: #eef0f5;
+  color: #6b7280;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.browse-source-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 12px;
 }
 
-.tab-order .search-form input {
-  flex: 1;
-  padding: 12px 14px;
+.browse-source-label {
+  font-size: 0.82rem;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+
+.order-categories {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.order-category {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 8px;
   border: none;
-  border-radius: 10px;
+  border-radius: 14px;
   background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  font-size: 0.82rem;
+  color: #4a5568;
+  cursor: pointer;
+}
+
+.order-category:disabled {
+  opacity: 0.6;
+}
+
+.order-category-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+}
+
+.icon-chart {
+  background: linear-gradient(135deg, #fde8ea, #f5d0f8);
+}
+
+.icon-artist {
+  background: linear-gradient(135deg, #e8f2fc, #d4e8ff);
+}
+
+.icon-playlist {
+  background: linear-gradient(135deg, #e8f8ef, #d0f5e4);
+}
+
+.chart-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin-bottom: 12px;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.chart-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.chart-tab {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  padding: 8px 12px;
+  font-size: 0.88rem;
+  color: #9aa5b8;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+
+.chart-tab.active {
+  color: #2c3e50;
+  font-weight: 700;
+  border-bottom-color: #e85d6a;
+}
+
+.order-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.order-panel-back {
+  border: none;
+  background: #fff;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  color: #5c6bc0;
+  cursor: pointer;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06);
+}
+
+.order-panel-title {
   font-size: 0.95rem;
-  outline: none;
+  font-weight: 700;
+  color: #3d4f6f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chart-grid {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.chart-card {
+  width: 100%;
+  border: none;
+  padding: 0;
+  background: #fff;
+  border-radius: 12px;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
 }
 
-.tab-order .search-form button {
-  padding: 0 18px;
-  border: none;
-  border-radius: 10px;
-  background: #e85d6a;
-  color: #fff;
+.chart-card-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.chart-card-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #fde8ea, #e8f2fc);
+  font-size: 2rem;
+}
+
+.chart-card-name {
+  display: block;
+  padding: 10px;
+  font-size: 0.82rem;
   font-weight: 600;
+  color: #3d4f6f;
+}
+
+.artist-grid {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px 8px;
+}
+
+.artist-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
   cursor: pointer;
+  padding: 0;
+}
+
+.artist-avatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+
+.artist-avatar-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  font-size: 1.5rem;
+}
+
+.artist-name {
+  font-size: 0.75rem;
+  color: #4a5568;
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-login-hint {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff8e8;
+  font-size: 0.78rem;
+  color: #8a6d3b;
+}
+
+.playlist-login-hint a {
+  color: #5c6bc0;
+  margin-left: 4px;
+}
+
+.playlist-section-title {
+  margin: 16px 0 10px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: #3d4f6f;
+}
+
+.playlist-section-title:first-of-type {
+  margin-top: 0;
+}
+
+.playlist-section-empty {
+  margin: 0 0 8px;
+  padding: 12px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: #9aa5b8;
+  background: #fff;
+  border-radius: 10px;
+}
+
+.playlist-grid {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.playlist-card {
+  width: 100%;
+  border: none;
+  padding: 0;
+  background: #fff;
+  border-radius: 12px;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+}
+
+.playlist-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.playlist-cover-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #e8f8ef, #e8f2fc);
+  font-size: 2rem;
+}
+
+.playlist-name {
+  display: block;
+  padding: 8px 10px 2px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #3d4f6f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-count {
+  display: block;
+  padding: 0 10px 8px;
+  font-size: 0.7rem;
+  color: #9aa5b8;
+}
+
+.btn-load-more {
+  border: none;
+  background: #fff;
+  color: #4a90e2;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.track-rank {
+  width: 22px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #c0c8d8;
+}
+
+.source-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.source-filter-label {
+  font-size: 0.82rem;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+
+.source-filter-chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.source-chip {
+  padding: 6px 14px;
+  border: 1px solid #e0e4ef;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 0.82rem;
+  color: #6b7280;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.source-chip.active.source-chip-netease {
+  border-color: #e85d6a;
+  background: #fde8ea;
+  color: #c43d4a;
+  font-weight: 600;
+}
+
+.source-chip.active.source-chip-qq {
+  border-color: #4a90e2;
+  background: #e8f2fc;
+  color: #2d6cb5;
+  font-weight: 600;
 }
 
 .track-list,
@@ -286,6 +694,10 @@
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.list-load-more {
+  padding: 16px 0 8px;
 }
 
 .list-hint {
@@ -342,17 +754,9 @@
   color: #e85d6a;
   background: #fde8ea;
 }
-.source-migu {
-  color: #e6a23c;
-  background: #fdf3e0;
-}
 .source-qq {
   color: #4a90e2;
   background: #e8f2fc;
-}
-.source-kuwo {
-  color: #9b59b6;
-  background: #f3e8f8;
 }
 
 .btn-add {

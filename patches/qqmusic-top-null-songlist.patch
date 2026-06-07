@@ -1,0 +1,26 @@
+diff --git a/qqmusic_api/models/top.py b/qqmusic_api/models/top.py
+index 5e33f4e..4d1459d 100644
+--- a/qqmusic_api/models/top.py
++++ b/qqmusic_api/models/top.py
+@@ -105,6 +105,12 @@ class TopDetailResponse(Response):
+         index_info_list: 榜单索引信息列表.
+     """
+ 
++    @field_validator("songs", mode="before")
++    @classmethod
++    def _coerce_songs(cls, value: list[Song] | None) -> list[Song]:
++        """部分榜单分页时上游返回 null，需规整为空列表避免校验失败."""
++        return [] if value is None else value
++
+     @field_validator("song_tags", "ext_info_list", "index_info_list", mode="before")
+     @classmethod
+     def _coerce_none_list(cls, value: list[dict] | None) -> list[dict]:
+@@ -112,7 +118,7 @@ class TopDetailResponse(Response):
+         return [] if value is None else value
+ 
+     info: TopSummary = Field(alias="data")
+-    songs: list[Song] = Field(alias="songInfoList")
++    songs: list[Song] = Field(default_factory=list, alias="songInfoList")
+     song_tags: list[dict] = Field(default_factory=list, alias="songTagInfoList")
+     ext_info_list: list[dict] = Field(default_factory=list, alias="extInfoList")
+     index_info_list: list[dict] = Field(default_factory=list, alias="indexInfoList")

@@ -1,0 +1,18 @@
+# QQ 音乐 API Docker / 本地联调配置
+# 注意：QQMUSIC_SECURITY_* 环境变量因字段名含下划线，pydantic 无法正确解析，须用本文件配置安全项。
+
+[server]
+host = "0.0.0.0"
+
+[security]
+# ktv-web 容器走 Docker 桥接网（常见 172.x / 192.168.x / 10.x），豁免内网限流
+rate_limit_exempt_ips = [
+  "127.0.0.1",
+  "::1",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+]
+cors_enabled = true
+cors_allow_origins = ["*"]
+cors_allow_credentials = false
