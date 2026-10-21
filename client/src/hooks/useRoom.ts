@@ -158,7 +158,10 @@ export function useRoom() {
         const payload: Record<string, unknown> = { playing: next.playing };
         if (patch.currentTime !== undefined) payload.currentTime = patch.currentTime;
         if (patch.duration !== undefined) payload.duration = patch.duration;
-        wsRef.current?.send(JSON.stringify({ type: 'player', payload }));
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'player', payload }));
+        }
         fetch('/api/player/state', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

@@ -9,6 +9,13 @@ import {
   setNeteaseCookie,
   setQQCredential,
 } from './credentialStore.js';
+import {
+  bilibiliQrCheck,
+  bilibiliQrStart,
+  getBilibiliLoginStatus,
+  loginBilibiliByCookie,
+  logoutBilibili,
+} from './bilibiliBridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const NCM_BASE = (process.env.NCM_API_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
@@ -329,8 +336,34 @@ export async function logoutQQ() {
 }
 
 export async function getFullLoginStatus() {
-  const [netease, qq] = await Promise.all([getNeteaseLoginStatus(), getQQLoginStatus()]);
-  return { ...getLoginSnapshot(), netease: { ...getLoginSnapshot().netease, ...netease }, qq: { ...getLoginSnapshot().qq, ...qq } };
+  const snap = getLoginSnapshot();
+  const [netease, qq, bilibili] = await Promise.all([
+    getNeteaseLoginStatus(),
+    getQQLoginStatus(),
+    getBilibiliLoginStatus(),
+  ]);
+  return {
+    ...snap,
+    netease: { ...snap.netease, ...netease },
+    qq: { ...snap.qq, ...qq },
+    bilibili: { ...snap.bilibili, ...bilibili },
+  };
+}
+
+export async function bilibiliQrLoginStart() {
+  return bilibiliQrStart();
+}
+
+export async function bilibiliQrLoginCheck(authCode) {
+  return bilibiliQrCheck(authCode);
+}
+
+export async function bilibiliLogout() {
+  return logoutBilibili();
+}
+
+export async function bilibiliCookieLogin(cookie) {
+  return loginBilibiliByCookie(cookie);
 }
 
 export function buildNcmUrl(path, extraParams = {}) {

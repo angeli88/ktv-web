@@ -6,6 +6,7 @@ import {
   fetchArtistTracks,
   fetchChartList,
   fetchChartTracks,
+  fetchLocalTracks,
   fetchPlaylistList,
   fetchPlaylistTracks,
   searchTracks,
@@ -21,6 +22,8 @@ import type {
 import './Mobile.css';
 
 const SOURCE_LABEL: Record<MusicSource, string> = {
+  local: '本地',
+  bilibili: 'B站',
   netease: '网易',
   qq: 'QQ',
 };
@@ -39,14 +42,14 @@ export function Mobile() {
     useRoom();
   const [tab, setTab] = useState<MobileTab>('remote');
   const [keyword, setKeyword] = useState('');
-  const [searchSources, setSearchSources] = useState<MusicSource[]>(['netease', 'qq']);
+  const [searchSources, setSearchSources] = useState<MusicSource[]>(['local']);
   const [results, setResults] = useState<SearchTrack[]>([]);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [searchPage, setSearchPage] = useState(1);
   const [orderMode, setOrderMode] = useState<'browse' | 'search'>('browse');
-  const [browseSource, setBrowseSource] = useState<MusicSource>('netease');
+  const [browseSource, setBrowseSource] = useState<MusicSource>('local');
   const [orderPanel, setOrderPanel] = useState<OrderPanel | null>(null);
   const [charts, setCharts] = useState<ChartItem[]>([]);
   const [activeChartId, setActiveChartId] = useState<string | null>(null);
@@ -143,11 +146,15 @@ export function Mobile() {
   }, [keyword, hasMore, searching, loadingMore, searchSources, searchPage]);
 
   const loadBrowseTracks = useCallback(
-    async (chartId: string, page: number, append: boolean) => {
+    async (chartId: string | null, page: number, append: boolean) => {
       if (page === 1) setBrowseLoading(true);
       else setBrowseLoadingMore(true);
       try {
-        const { tracks, hasMore: more, error } = await fetchChartTracks(browseSource, chartId, page);
+        const result =
+          browseSource === 'local'
+            ? await fetchLocalTracks(page)
+            : await fetchChartTracks(browseSource, chartId || '', page);
+        const { tracks, hasMore: more, error } = result;
         if (error && page === 1) showToast(error);
         setBrowseTracks((prev) => {
           if (!append) return tracks;
@@ -157,7 +164,7 @@ export function Mobile() {
         setBrowsePage(page);
         setBrowseHasMore(more);
       } catch (e) {
-        showToast(e instanceof Error ? e.message : '加载榜单失败');
+        showToast(e instanceof Error ? e.message : browseSource === 'local' ? '加载本地曲库失败' : '加载榜单失败');
       } finally {
         setBrowseLoading(false);
         setBrowseLoadingMore(false);
@@ -167,9 +174,14 @@ export function Mobile() {
   );
 
   const loadBrowseMore = useCallback(async () => {
-    if (!activeChartId || !browseHasMore || browseLoading || browseLoadingMore) return;
+    if (!browseHasMore || browseLoading || browseLoadingMore) return;
+    if (browseSource === 'local') {
+      await loadBrowseTracks(null, browsePage + 1, true);
+      return;
+    }
+    if (!activeChartId) return;
     await loadBrowseTracks(activeChartId, browsePage + 1, true);
-  }, [activeChartId, browseHasMore, browseLoading, browseLoadingMore, browsePage, loadBrowseTracks]);
+  }, [browseSource, activeChartId, browseHasMore, browseLoading, browseLoadingMore, browsePage, loadBrowseTracks]);
 
   const loadPanelTracks = useCallback(
     async (panel: OrderPanel, page: number, append: boolean) => {
@@ -239,7 +251,11 @@ export function Mobile() {
   };
 
   const switchBrowseSource = useCallback((source: MusicSource) => {
-    setBrowseSource((prev) => (prev === source ? prev : source));
+    setBrowseSource((prev) => {
+      if (prev === source) return prev;
+      setOrderPanel(null);
+      return source;
+    });
   }, []);
 
   useEffect(() => {
@@ -288,6 +304,10 @@ export function Mobile() {
     if (tab !== 'order') return;
     let cancelled = false;
     setCharts([]);
+    if (browseSource === 'local') {
+      setActiveChartId(null);
+      return;
+    }
     (async () => {
       try {
         const list = await fetchChartList(browseSource);
@@ -310,7 +330,12 @@ export function Mobile() {
   }, [tab, browseSource]);
 
   useEffect(() => {
-    if (tab !== 'order' || orderMode !== 'browse' || !activeChartId || orderPanel) return;
+    if (tab !== 'order' || orderMode !== 'browse' || orderPanel) return;
+    if (browseSource === 'local') {
+      loadBrowseTracks(null, 1, false);
+      return;
+    }
+    if (!activeChartId) return;
     if (!charts.some((c) => c.id === activeChartId && c.source === browseSource)) return;
     loadBrowseTracks(activeChartId, 1, false);
   }, [tab, orderMode, activeChartId, orderPanel, browseSource, charts, loadBrowseTracks]);
@@ -552,30 +577,28 @@ export function Mobile() {
               )}
             </form>
 
-            {orderMode === 'search' && (
-              <div className="source-filter">
-                <span className="source-filter-label">搜索源</span>
-                <div className="source-filter-chips">
-                  {(['netease', 'qq'] as const).map((source) => (
-                    <button
-                      key={source}
-                      type="button"
-                      className={`source-chip source-chip-${source} ${searchSources.includes(source) ? 'active' : ''}`}
-                      onClick={() => toggleSearchSource(source)}
-                    >
-                      {SOURCE_LABEL[source]}
-                    </button>
-                  ))}
-                </div>
+            <div className="source-filter">
+              <span className="source-filter-label">搜索源</span>
+              <div className="source-filter-chips">
+                {(['local', 'bilibili', 'netease', 'qq'] as const).map((source) => (
+                  <button
+                    key={source}
+                    type="button"
+                    className={`source-chip source-chip-${source} ${searchSources.includes(source) ? 'active' : ''}`}
+                    onClick={() => toggleSearchSource(source)}
+                  >
+                    {SOURCE_LABEL[source]}
+                  </button>
+                ))}
               </div>
-            )}
+            </div>
 
             {orderMode === 'browse' && !orderPanel && (
               <>
                 <div className="browse-source-row">
                   <span className="browse-source-label">曲库</span>
                   <div className="source-filter-chips">
-                    {(['netease', 'qq'] as const).map((source) => (
+                    {(['local', 'netease', 'qq'] as const).map((source) => (
                       <button
                         key={source}
                         type="button"
@@ -588,35 +611,41 @@ export function Mobile() {
                   </div>
                 </div>
 
-                <div className="order-categories">
-                  <button type="button" className="order-category" onClick={() => setOrderPanel({ kind: 'charts' })}>
-                    <span className="order-category-icon icon-chart">👑</span>
-                    <span>排行榜</span>
-                  </button>
-                  <button type="button" className="order-category" onClick={openArtists}>
-                    <span className="order-category-icon icon-artist">🎤</span>
-                    <span>歌手</span>
-                  </button>
-                  <button type="button" className="order-category" onClick={openPlaylists} disabled={playlistsLoading}>
-                    <span className="order-category-icon icon-playlist">📋</span>
-                    <span>歌单</span>
-                  </button>
-                </div>
-
-                {chartTabs.length > 0 && (
-                  <div className="chart-tabs" role="tablist">
-                    {chartTabs.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        role="tab"
-                        className={`chart-tab ${activeChartId === c.id ? 'active' : ''}`}
-                        onClick={() => setActiveChartId(c.id)}
-                      >
-                        {c.name.replace(/榜$/, '')}
+                {browseSource === 'local' ? (
+                  <p className="local-browse-hint">本地曲库 · 直接点歌播放视频</p>
+                ) : (
+                  <>
+                    <div className="order-categories">
+                      <button type="button" className="order-category" onClick={() => setOrderPanel({ kind: 'charts' })}>
+                        <span className="order-category-icon icon-chart">👑</span>
+                        <span>排行榜</span>
                       </button>
-                    ))}
-                  </div>
+                      <button type="button" className="order-category" onClick={openArtists}>
+                        <span className="order-category-icon icon-artist">🎤</span>
+                        <span>歌手</span>
+                      </button>
+                      <button type="button" className="order-category" onClick={openPlaylists} disabled={playlistsLoading}>
+                        <span className="order-category-icon icon-playlist">📋</span>
+                        <span>歌单</span>
+                      </button>
+                    </div>
+
+                    {chartTabs.length > 0 && (
+                      <div className="chart-tabs" role="tablist">
+                        {chartTabs.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            role="tab"
+                            className={`chart-tab ${activeChartId === c.id ? 'active' : ''}`}
+                            onClick={() => setActiveChartId(c.id)}
+                          >
+                            {c.name.replace(/榜$/, '')}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
@@ -785,7 +814,9 @@ export function Mobile() {
                   <>
                     {browseLoading && <li className="list-hint">加载中…</li>}
                     {!browseLoading && browseTracks.length === 0 && (
-                      <li className="list-hint">暂无榜单歌曲</li>
+                      <li className="list-hint">
+                        {browseSource === 'local' ? '暂无本地歌曲' : '暂无榜单歌曲'}
+                      </li>
                     )}
                     {renderTrackRows(browseTracks, true)}
                   </>

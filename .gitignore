@@ -8,3 +8,6 @@ services/QQMusicApi/web/data/
 .env
 *.tsbuildinfo
 server/data/
+services/bilibili-bridge/.venv/
+__pycache__/
+*.pyc

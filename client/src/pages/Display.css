@@ -120,25 +120,28 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(24px, 4vw, 48px);
-  flex-wrap: wrap;
+  gap: clamp(18px, 3vw, 36px);
+  flex-wrap: nowrap;
+  min-width: 0;
+  width: 100%;
 }
 
 .header-track {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
+  gap: 12px;
   min-width: 0;
-  max-width: min(420px, 42vw);
-  text-align: center;
+  max-width: min(480px, 46vw);
+  text-align: left;
 }
 
 .header-track-label {
-  font-size: clamp(11px, 1vw, 13px);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  margin-bottom: 4px;
+  flex: 0 0 auto;
+  font-size: clamp(12px, 1.1vw, 14px);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .header-track-now .header-track-label {
@@ -164,6 +167,49 @@
   font-weight: 600;
   color: rgba(255, 255, 255, 0.9);
 }
+.header-marquee {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  /* 绝不淡化左侧，避免歌名开头被裁掉 */
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.header-marquee:has(.header-marquee-text.is-overflow) {
+  mask-image: linear-gradient(90deg, #000 0 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, #000 0 90%, transparent 100%);
+}
+
+.header-marquee-text {
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: clamp(16px, 1.8vw, 24px);
+  font-weight: 700;
+  color: #fff;
+  vertical-align: middle;
+  padding-left: 1px; /* 防止首字被抗锯齿/容器裁切 */
+}
+
+/* 仅当文本确需滚动时由 JS class 触发；默认先用纯 CSS 对超长文本滚动 */
+.header-marquee-text.is-overflow {
+  overflow: visible;
+  text-overflow: clip;
+  padding-right: 2.5em;
+  animation: header-marquee 14s linear infinite;
+}
+
+@keyframes header-marquee {
+  0% { transform: translateX(0); }
+  20% { transform: translateX(0); }
+  80% { transform: translateX(calc(-100% + 12vw)); }
+  100% { transform: translateX(calc(-100% + 12vw)); }
+}
+
 
 .header-artist {
   display: block;
@@ -564,3 +610,100 @@
     width: min(320px, 100vw);
   }
 }
+
+.display-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  z-index: 1;
+  pointer-events: auto;
+}
+
+.display-page.has-video .display-video {
+  /* 给顶部信息条和底部原生控制条留出空间感 */
+  top: 0;
+  bottom: 0;
+}
+
+.display-page.has-video .display-video::-webkit-media-controls-panel {
+  background-image: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+}
+
+.display-page.has-video .display-bg,
+.display-page.has-video .display-grid {
+  opacity: 0;
+}
+
+.display-page.has-video .display-main {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  padding: 0;
+}
+
+.display-page.has-video .lyrics-wrap {
+  height: 100%;
+  background: transparent;
+}
+
+/* 视频模式：参考 karaoke top-tips，单行居中叠在视频上方 */
+.display-page.has-video {
+  grid-template-rows: 1fr;
+  grid-template-areas: 'lyrics';
+}
+
+.video-top-tips {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  left: 0;
+  right: 0;
+  z-index: 9;
+  width: 100%;
+  padding: 0 16px;
+  box-sizing: border-box;
+  pointer-events: none;
+  text-align: center;
+}
+
+.video-top-tips-inner {
+  max-width: min(92vw, 1200px);
+  margin: 0 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.video-top-tips-text {
+  display: inline-block;
+  max-width: 100%;
+  font-size: clamp(16px, 1.6vw, 28px);
+  font-weight: 600;
+  color: #f59e0b;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.video-top-tips-text.is-overflow {
+  overflow: visible;
+  text-overflow: clip;
+  padding-right: 2em;
+  animation: header-marquee 16s linear infinite;
+}
+
+.display-page.has-video .display-main {
+  /* 视频模式下主区不再叠文案 */
+  pointer-events: none;
+}
+
+.display-page.has-video .qr-float {
+  top: clamp(52px, 7vh, 80px);
+  transform: scale(0.92);
+  transform-origin: top right;
+  z-index: 6;
+}
+

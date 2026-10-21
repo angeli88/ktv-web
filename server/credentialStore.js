@@ -6,8 +6,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, 'data');
 const STORE_FILE = path.join(DATA_DIR, 'credentials.json');
 
-/** @type {{ netease: { cookie: string; updatedAt: number } | null; qq: Record<string, unknown> | null }} */
-let cache = { netease: null, qq: null };
+/** @type {{
+ *   netease: { cookie: string; updatedAt: number } | null;
+ *   qq: Record<string, unknown> | null;
+ *   bilibili: Record<string, unknown> | null;
+ * }} */
+let cache = { netease: null, qq: null, bilibili: null };
 
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -40,6 +44,7 @@ function load() {
     cache = {
       netease: raw.netease || null,
       qq: raw.qq || null,
+      bilibili: raw.bilibili || null,
     };
     if (cache.netease?.cookie) {
       const clean = sanitizeNeteaseCookie(cache.netease.cookie);
@@ -49,7 +54,7 @@ function load() {
       }
     }
   } catch {
-    cache = { netease: null, qq: null };
+    cache = { netease: null, qq: null, bilibili: null };
   }
 }
 
@@ -89,6 +94,54 @@ export function setQQCredential(credential) {
   save();
 }
 
+export function getBilibiliCredential() {
+  return cache.bilibili;
+}
+
+const BILI_SIDECAR_FILE = path.join(DATA_DIR, 'bilibili_credential.json');
+
+function syncBilibiliSidecar(credential) {
+  try {
+    if (!credential) {
+      if (fs.existsSync(BILI_SIDECAR_FILE)) fs.unlinkSync(BILI_SIDECAR_FILE);
+      return;
+    }
+    const payload = {
+      sessdata: credential.sessdata || '',
+      bili_jct: credential.bili_jct || '',
+      buvid3: credential.buvid3 || '',
+      buvid4: credential.buvid4 || '',
+      dedeuserid: credential.dedeuserid || '',
+      ac_time_value: credential.ac_time_value || '',
+      saved_at: credential.saved_at || Math.floor(Date.now() / 1000),
+    };
+    ensureDir();
+    fs.writeFileSync(BILI_SIDECAR_FILE, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // Sidecar sync is best-effort; Node store remains source for Express.
+  }
+}
+
+export function setBilibiliCredential(credential) {
+  if (!credential) {
+    cache.bilibili = null;
+  } else {
+    cache.bilibili = {
+      ...credential,
+      sessdata: credential.sessdata || credential.SESSDATA || '',
+      bili_jct: credential.bili_jct || '',
+      buvid3: credential.buvid3 || '',
+      buvid4: credential.buvid4 || '',
+      dedeuserid: credential.dedeuserid || credential.DedeUserID || '',
+      ac_time_value: credential.ac_time_value || '',
+      updatedAt: Date.now(),
+      saved_at: credential.saved_at || Math.floor(Date.now() / 1000),
+    };
+  }
+  save();
+  syncBilibiliSidecar(cache.bilibili);
+}
+
 export function getLoginSnapshot() {
   return {
     netease: {
@@ -99,6 +152,11 @@ export function getLoginSnapshot() {
       loggedIn: Boolean(cache.qq?.musicid && cache.qq?.musickey),
       musicid: cache.qq?.musicid || null,
       updatedAt: cache.qq?.updatedAt || null,
+    },
+    bilibili: {
+      loggedIn: Boolean(cache.bilibili?.sessdata),
+      mid: cache.bilibili?.dedeuserid || null,
+      updatedAt: cache.bilibili?.updatedAt || null,
     },
   };
 }

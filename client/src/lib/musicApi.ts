@@ -30,13 +30,13 @@ async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T>
 
 export async function searchTracks(
   keyword: string,
-  sources: MusicSource[] = ['netease', 'qq'],
+  sources: MusicSource[] = ['local', 'bilibili'],
   page = 1,
 ): Promise<SearchTracksResult> {
   const kw = keyword.trim();
   if (!kw) return { tracks: [], hasMore: false, page: 1 };
 
-  const valid = sources.filter((s) => s === 'netease' || s === 'qq');
+  const valid = sources.filter((s) => s === 'netease' || s === 'qq' || s === 'bilibili' || s === 'local');
   if (!valid.length) return { tracks: [], hasMore: false, page: 1 };
 
   const params = new URLSearchParams({
@@ -50,6 +50,22 @@ export async function searchTracks(
     tracks: Array.isArray(json.tracks) ? json.tracks : [],
     hasMore: Boolean(json.hasMore),
     page: typeof json.page === 'number' ? json.page : page,
+  };
+}
+
+export async function fetchLocalTracks(page = 1, keyword = ''): Promise<TracksPageResult & { total?: number }> {
+  const params = new URLSearchParams({
+    q: keyword.trim(),
+    page: String(Math.max(1, page)),
+  });
+  const res = await fetch(`/api/local/search?${params}`);
+  const json = await parseApiJson<TracksPageResult & { total?: number }>(res, '加载本地曲库失败');
+  return {
+    tracks: Array.isArray(json.tracks) ? json.tracks : [],
+    hasMore: Boolean(json.hasMore),
+    page: typeof json.page === 'number' ? json.page : page,
+    total: typeof json.total === 'number' ? json.total : undefined,
+    error: typeof json.error === 'string' ? json.error : undefined,
   };
 }
 
@@ -168,8 +184,9 @@ export async function fetchTrackDetails(track: SearchTrack): Promise<PlayableTra
     body: JSON.stringify({ track }),
   });
   const json = await parseApiJson<{ track?: PlayableTrack }>(res, '加载失败');
-  if (!json.track?.audioUrl) {
-    throw new Error(`${track.source === 'qq' ? 'QQ 音乐' : '网易云'}未获取到播放链接`);
+  if (!json.track?.audioUrl && !json.track?.videoUrl) {
+    const label = track.source === 'qq' ? 'QQ 音乐' : track.source === 'bilibili' ? 'Bilibili' : track.source === 'local' ? '本地曲库' : '网易云';
+    throw new Error(`${label}未获取到播放链接`);
   }
   return json.track;
 }

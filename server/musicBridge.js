@@ -24,6 +24,8 @@ import {
   isCachePending,
   waitForPendingCache,
 } from './mediaCache.js';
+import { bilibiliHealth, fetchBilibiliDetails, searchBilibili } from './bilibiliBridge.js';
+import { fetchLocalDetails, localLibraryHealth, searchLocal } from './localLibrary.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const NCM_BASE = (process.env.NCM_API_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
@@ -533,7 +535,7 @@ export async function fetchQQDetails(track) {
 }
 
 function trackSongId(track) {
-  return track.songid || track.qqId || track.songMid;
+  return track.songid || track.qqId || track.songMid || track.bvid;
 }
 
 /** @type {Map<string, Promise<object>>} */
@@ -552,6 +554,9 @@ async function resolveBestAudioUrl(track, songId) {
   if (track.source === 'netease') {
     const best = await fetchNeteaseBestPlayInfo(songId);
     return best || { url: null, qualityRank: 0 };
+  }
+  if (track.source === 'bilibili') {
+    return { url: null, qualityRank: 0 };
   }
   return { url: null, qualityRank: 0 };
 }
@@ -581,11 +586,22 @@ async function fetchTrackDetailsInner(track) {
     case 'qq':
       details = await fetchQQDetails(track);
       break;
+    case 'bilibili':
+      details = await fetchBilibiliDetails(track);
+      break;
+    case 'local':
+      details = await fetchLocalDetails(track);
+      break;
     default:
       throw new Error(`unsupported source: ${track.source}`);
   }
 
-  if (songId && details?.audioUrl && !details.audioUrl.startsWith('/api/music/cache/')) {
+  if (
+    songId &&
+    track.source !== 'local' &&
+    details?.audioUrl &&
+    !details.audioUrl.startsWith('/api/music/cache/')
+  ) {
     cacheTrackDetails(track.source, songId, details, () => resolveBestAudioUrl(track, songId));
   }
   return { ...track, ...details, detailsLoaded: true };
@@ -1070,6 +1086,8 @@ export async function searchTracks(keyword, sources = ['netease', 'qq'], page = 
   const tasks = [];
   if (sources.includes('netease')) tasks.push(searchNetease(kw, pg));
   if (sources.includes('qq')) tasks.push(searchQQ(kw, pg));
+  if (sources.includes('bilibili')) tasks.push(searchBilibili(kw, pg));
+  if (sources.includes('local')) tasks.push(searchLocal(kw, pg));
   const groups = await Promise.all(tasks);
   return {
     tracks: interleave(groups.map((g) => g.tracks)),
@@ -1104,11 +1122,18 @@ export async function musicServicesHealth() {
   const checks = await Promise.allSettled([
     fetchJson(`${NCM_BASE}/search/default`),
     fetchQQRaw(`${QQ_BASE}/search/get_hotkey`),
+    bilibiliHealth(),
+    Promise.resolve(localLibraryHealth()),
   ]);
   return {
     ncm: checks[0].status === 'fulfilled',
     qq: checks[1].status === 'fulfilled',
+    bilibili: checks[2].status === 'fulfilled' && checks[2].value?.ok,
+    local: checks[3].status === 'fulfilled' && checks[3].value?.ok,
     ncmUrl: NCM_BASE,
     qqUrl: QQ_BASE,
+    bilibiliUrl: checks[2].status === 'fulfilled' ? checks[2].value?.base : undefined,
+    localRoot: checks[3].status === 'fulfilled' ? checks[3].value?.root : undefined,
+    localCount: checks[3].status === 'fulfilled' ? checks[3].value?.count : undefined,
   };
 }

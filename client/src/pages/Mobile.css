@@ -340,6 +340,15 @@
   flex-shrink: 0;
 }
 
+.local-browse-hint {
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 170, 60, 0.12);
+  color: #c9842d;
+  font-size: 0.82rem;
+}
+
 .order-categories {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -682,6 +691,18 @@
   font-weight: 600;
 }
 
+.source-chip.active.source-chip-local {
+  background: rgba(255, 170, 60, 0.22);
+  border-color: rgba(255, 170, 60, 0.55);
+  color: #ffb454;
+}
+
+.source-chip.active.source-chip-bilibili {
+  background: #fb7299;
+  border-color: #fb7299;
+  color: #fff;
+}
+
 .source-chip.active.source-chip-qq {
   border-color: #4a90e2;
   background: #e8f2fc;
@@ -754,6 +775,16 @@
   color: #e85d6a;
   background: #fde8ea;
 }
+.source-local {
+  color: #ffb454;
+  background: rgba(255, 170, 60, 0.14);
+}
+
+.source-bilibili {
+  background: rgba(251, 114, 153, 0.15);
+  color: #fb7299;
+}
+
 .source-qq {
   color: #4a90e2;
   background: #e8f2fc;

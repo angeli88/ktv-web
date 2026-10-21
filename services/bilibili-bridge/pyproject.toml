@@ -1,0 +1,24 @@
+[project]
+name = "bilibili-bridge"
+version = "0.1.0"
+description = "Bilibili login/search/play bridge for ktv-web"
+readme = "README.md"
+authors = [
+    { name = "angeli88", email = "king2020lj@163.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "aiohttp>=3.14.5",
+    "bilibili-api-python>=17.4.2",
+    "fastapi>=0.156.8",
+    "pydantic>=2.14.1",
+    "qrcode>=8.2",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+bilibili-bridge = "bilibili_bridge:main"
+
+[build-system]
+requires = ["uv_build>=0.12.7,<0.13.0"]
+build-backend = "uv_build"

@@ -1,4 +1,4 @@
-export type MusicSource = 'netease' | 'qq';
+export type MusicSource = 'netease' | 'qq' | 'bilibili' | 'local';
 
 export interface SearchTrack {
   uid: string;
@@ -13,10 +13,15 @@ export interface SearchTrack {
   qqSearchKey?: string;
   qqId?: string;
   songMid?: string;
+  bvid?: string;
+  localId?: number;
+  localName?: string;
+  mediaType?: 'audio' | 'video';
 }
 
 export interface PlayableTrack extends SearchTrack {
   audioUrl?: string | null;
+  videoUrl?: string | null;
   lrc?: string | null;
   detailsLoaded?: boolean;
 }

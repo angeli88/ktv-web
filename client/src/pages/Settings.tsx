@@ -4,7 +4,9 @@ import './Settings.css';
 
 interface LoginProfile {
   nickname?: string;
+  name?: string;
   userId?: number;
+  mid?: number | string;
 }
 
 interface PlatformMaintenance {
@@ -19,6 +21,7 @@ interface PlatformMaintenance {
 interface LoginStatus {
   netease: { loggedIn: boolean; expired?: boolean; profile?: LoginProfile | null };
   qq: { loggedIn: boolean; musicid?: number | null; str_musicid?: string | null };
+  bilibili: { loggedIn: boolean; expired?: boolean; profile?: LoginProfile | null; mid?: string | null };
   maintenance?: {
     lastRunAt: number | null;
     intervalMs: number;
@@ -44,10 +47,14 @@ export function Settings() {
   const [qqId, setQqId] = useState<string | null>(null);
   const [qqType, setQqType] = useState<QQLoginType>('qq');
   const [qqMsg, setQqMsg] = useState('');
+  const [biliQr, setBiliQr] = useState<string | null>(null);
+  const [biliKey, setBiliKey] = useState<string | null>(null);
+  const [biliMsg, setBiliMsg] = useState('');
   const [loading, setLoading] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const ncmTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const qqTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const biliTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const cooldownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const clearNcmPoll = () => {
@@ -60,6 +67,11 @@ export function Settings() {
     qqTimer.current = null;
   };
 
+  const clearBiliPoll = () => {
+    if (biliTimer.current) clearInterval(biliTimer.current);
+    biliTimer.current = null;
+  };
+
   const loadStatus = useCallback(async () => {
     const res = await fetch('/api/login/status');
     if (res.ok) setStatus(await res.json());
@@ -70,6 +82,7 @@ export function Settings() {
     return () => {
       clearNcmPoll();
       clearQqPoll();
+      clearBiliPoll();
       if (cooldownTimer.current) clearInterval(cooldownTimer.current);
     };
   }, [loadStatus]);
@@ -248,6 +261,58 @@ export function Settings() {
     }
   };
 
+  const startBiliQrLogin = async () => {
+    setLoading('bili');
+    clearBiliPoll();
+    setBiliMsg('正在生成二维码…');
+    try {
+      const res = await fetch('/api/login/bilibili/qr');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '生成失败');
+      setBiliQr(data.qrcode || null);
+      setBiliKey(data.key || data.authCode || null);
+      setBiliMsg('请使用哔哩哔哩 App 扫码');
+      biliTimer.current = setInterval(async () => {
+        const key = data.key || data.authCode;
+        if (!key) return;
+        const check = await fetch(`/api/login/bilibili/qr/check?key=${encodeURIComponent(key)}`);
+        const payload = await check.json();
+        if (!check.ok) {
+          setBiliMsg(payload.error || '轮询失败');
+          return;
+        }
+        if (payload.status === 'confirmed' || payload.loggedIn) {
+          clearBiliPoll();
+          setBiliMsg('登录成功');
+          setBiliQr(null);
+          setBiliKey(null);
+          await loadStatus();
+        } else if (payload.status === 'expired') {
+          clearBiliPoll();
+          setBiliMsg('二维码已过期，请刷新');
+          setBiliQr(null);
+        } else if (payload.status === 'scanned') {
+          setBiliMsg(payload.message || '已扫码，请确认');
+        } else {
+          setBiliMsg(payload.message || '等待扫码');
+        }
+      }, 1000);
+    } catch (e) {
+      setBiliMsg(`失败：${e instanceof Error ? e.message : '未知错误'}`);
+    } finally {
+      setLoading(null);
+    }
+  };
+
+  const logoutBilibili = async () => {
+    await fetch('/api/login/bilibili/logout', { method: 'POST' });
+    clearBiliPoll();
+    setBiliQr(null);
+    setBiliKey(null);
+    setBiliMsg('');
+    await loadStatus();
+  };
+
   const formatTime = (ms?: number | null) => {
     if (!ms) return '—';
     return new Date(ms).toLocaleString();
@@ -262,7 +327,7 @@ export function Settings() {
           ← 返回
         </Link>
         <h1>账号登录</h1>
-        <p>登录后可解锁 VIP 歌曲与 QQ 原生音源</p>
+        <p>登录后可解锁 VIP 歌曲、QQ 原生音源与 B站曲库</p>
       </header>
 
       <section className="login-card login-card-maint">
@@ -288,6 +353,16 @@ export function Settings() {
             {maint?.qq?.active ? '有效' : '无效'}
             {maint?.qq?.refreshed ? '（已刷新）' : ''}
             {maint?.qq?.expiresAt ? `，过期时间 ${formatTime(maint.qq.expiresAt)}` : ''}
+          </li>
+          <li>
+            B站：
+            {status?.bilibili.loggedIn ? '已登录' : '未登录'}
+            {status?.bilibili.expired ? '（已过期，请重新登录）' : ''}
+            {status?.bilibili.profile?.name || status?.bilibili.profile?.nickname
+              ? `（${status.bilibili.profile?.name || status.bilibili.profile?.nickname}）`
+              : status?.bilibili.mid
+                ? `（mid ${status.bilibili.mid}）`
+                : ''}
           </li>
         </ul>
       </section>
@@ -439,8 +514,47 @@ export function Settings() {
         )}
       </section>
 
+      <section className="login-card">
+        <div className="login-card-head">
+          <h2>哔哩哔哩</h2>
+          <span className={`login-badge ${status?.bilibili.loggedIn ? 'on' : ''}`}>
+            {status?.bilibili.expired
+              ? '已过期'
+              : status?.bilibili.loggedIn
+                ? status.bilibili.profile?.name ||
+                  status.bilibili.profile?.nickname ||
+                  (status.bilibili.mid ? `mid ${status.bilibili.mid}` : '已登录')
+                : '未登录'}
+          </span>
+        </div>
+        {status?.bilibili.loggedIn ? (
+          <div className="login-actions">
+            <p className="login-hint">凭证已保存，可用于搜索与更高清取流</p>
+            <button type="button" className="btn-outline" onClick={logoutBilibili}>
+              退出登录
+            </button>
+          </div>
+        ) : (
+          <div className="login-qr-block">
+            {biliQr ? <img src={biliQr} alt="B站登录二维码" className="login-qr" /> : null}
+            <p className="login-status">{biliMsg || '点击下方按钮获取二维码'}</p>
+            <div className="login-btn-row">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={loading === 'bili'}
+                onClick={startBiliQrLogin}
+              >
+                {loading === 'bili' ? '生成中…' : biliQr ? '刷新二维码' : '获取二维码'}
+              </button>
+            </div>
+            {biliKey && <p className="login-foot">会话 key: {biliKey.slice(0, 12)}…</p>}
+          </div>
+        )}
+      </section>
+
       <p className="settings-note">
-        网易云支持 App 扫码或手机号验证码登录，QQ 音乐使用扫码。凭证保存在本机服务端（
+        网易云支持 App 扫码或手机号验证码登录，QQ / B站使用扫码。凭证保存在本机服务端（
         <a href="https://neteasecloudmusicapienhanced.js.org/#/?id=%e7%99%bb%e5%bd%95" target="_blank" rel="noreferrer">
           文档
         </a>

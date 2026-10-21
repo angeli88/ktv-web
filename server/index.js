@@ -1,3 +1,4 @@
+import { resolveLocalMediaPath, searchLocal, localLibraryHealth } from './localLibrary.js';
 import express from 'express';
 import { createServer } from 'http';
 import { Readable } from 'stream';
@@ -19,6 +20,10 @@ import {
   searchTracks,
 } from './musicBridge.js';
 import {
+  bilibiliCookieLogin,
+  bilibiliLogout,
+  bilibiliQrLoginCheck,
+  bilibiliQrLoginStart,
   getFullLoginStatus,
   logoutNetease,
   logoutQQ,
@@ -199,9 +204,9 @@ app.get('/api/music/search', async (req, res) => {
     return res.status(400).json({ error: 'keyword required' });
   }
   const rawSources = String(req.query.sources || 'netease,qq');
-  const allowed = new Set(['netease', 'qq']);
+  const allowed = new Set(['netease', 'qq', 'bilibili', 'local']);
   const sources = rawSources.split(',').map((s) => s.trim()).filter((s) => allowed.has(s));
-  if (!sources.length) sources.push('netease', 'qq');
+  if (!sources.length) sources.push('local', 'bilibili', 'netease', 'qq');
   const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
   try {
     const result = await searchTracks(keyword, sources, page);
@@ -306,6 +311,42 @@ app.post('/api/login/qq/logout', (_req, res) => {
   res.json(logoutQQ());
 });
 
+app.get('/api/login/bilibili/qr', async (_req, res) => {
+  try {
+    res.json(await bilibiliQrLoginStart());
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.get('/api/login/bilibili/qr/check', async (req, res) => {
+  const key = String(req.query.key || req.query.auth_code || '');
+  if (!key) return res.status(400).json({ error: 'key required' });
+  try {
+    res.json(await bilibiliQrLoginCheck(key));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/bilibili/cookie', async (req, res) => {
+  const cookie = String(req.body?.cookie || '').trim();
+  if (!cookie) return res.status(400).json({ error: 'cookie required' });
+  try {
+    res.json(await bilibiliCookieLogin(cookie));
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
+app.post('/api/login/bilibili/logout', async (_req, res) => {
+  try {
+    res.json(await bilibiliLogout());
+  } catch (e) {
+    res.status(502).json({ error: String(e) });
+  }
+});
+
 const STREAM_HOST_SUFFIXES = [
   '126.net',
   'kuwo.cn',
@@ -313,6 +354,10 @@ const STREAM_HOST_SUFFIXES = [
   'qqmusic.qq.com',
   'y.qq.com',
   'tc.qq.com',
+  'bilivideo.com',
+  'bilivideo.cn',
+  'akamaized.net',
+  'bilibili.com',
 ];
 
 function isAllowedStreamUrl(url) {
@@ -320,7 +365,12 @@ function isAllowedStreamUrl(url) {
     const u = new URL(url);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
     const host = u.hostname.toLowerCase();
-    return STREAM_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+    if (STREAM_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`))) return true;
+    // Bilibili DASH edges may use rotating CDN hostnames; path still carries upgcxcode.
+    if (/upgcxcode|bilivideo|hdslb/i.test(u.pathname + u.search) && /bili|hdslb|akamai|mountaintoys|szbdyd/i.test(host)) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -343,7 +393,11 @@ app.get('/api/music/proxy', async (req, res) => {
   if (!isAllowedStreamUrl(url)) {
     return res.status(400).json({ error: 'invalid stream url' });
   }
-  const referer = /qq/i.test(url) ? 'https://y.qq.com/' : 'https://music.163.com/';
+  const referer = /bili/i.test(url)
+    ? 'https://www.bilibili.com/'
+    : /qq/i.test(url)
+      ? 'https://y.qq.com/'
+      : 'https://music.163.com/';
   const headers = {
     Referer: referer,
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -388,13 +442,53 @@ app.post('/api/music/details', async (req, res) => {
   }
   try {
     const playable = await fetchTrackDetails(track);
-    if (playable.audioUrl && !playable.audioUrl.startsWith('/api/music/cache/')) {
+    if (
+      playable.audioUrl &&
+      !playable.audioUrl.startsWith('/api/music/cache/') &&
+      !playable.audioUrl.startsWith('/api/music/proxy') &&
+      !playable.audioUrl.startsWith('/api/local/')
+    ) {
       playable.rawAudioUrl = playable.audioUrl;
       playable.audioUrl = toProxyPlayUrl(playable.audioUrl);
+    }
+    if (
+      playable.videoUrl &&
+      !String(playable.videoUrl).startsWith('/api/music/') &&
+      !String(playable.videoUrl).startsWith('/api/local/')
+    ) {
+      playable.rawVideoUrl = playable.videoUrl;
+      playable.videoUrl = toProxyPlayUrl(playable.videoUrl);
     }
     res.json({ track: playable });
   } catch (e) {
     res.status(502).json({ error: String(e) });
+  }
+});
+
+
+app.get('/api/local/media/:id', (req, res) => {
+  try {
+    const filePath = resolveLocalMediaPath(req.params.id);
+    if (!filePath) return res.status(404).json({ error: 'local media missing' });
+    res.set('Accept-Ranges', 'bytes');
+    res.set('Cache-Control', 'public, max-age=3600');
+    res.sendFile(filePath);
+  } catch (e) {
+    res.status(404).json({ error: String(e?.message || e) });
+  }
+});
+
+app.get('/api/local/health', (_req, res) => {
+  res.json(localLibraryHealth());
+});
+
+app.get('/api/local/search', (req, res) => {
+  try {
+    const q = String(req.query.q || req.query.keyword || '');
+    const page = Number(req.query.page || 1);
+    res.json(searchLocal(q, page));
+  } catch (e) {
+    res.status(502).json({ error: String(e?.message || e) });
   }
 });
 
@@ -414,6 +508,8 @@ app.post('/api/queue', (req, res) => {
     songid: track.songid,
     qqId: track.qqId,
     songMid: track.songMid,
+    bvid: track.bvid,
+    mediaType: track.mediaType,
     title: track.title,
     artist: track.artist || '',
     album: track.album || '',
