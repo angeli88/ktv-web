@@ -138,6 +138,21 @@ export async function fetchBilibiliHot(limit = 20) {
   return biliFetch(`/search/hot?${qs}`);
 }
 
+export async function fetchBilibiliFavorites() {
+  const data = await biliFetch('/favorites');
+  return { favorites: Array.isArray(data?.favorites) ? data.favorites : [] };
+}
+
+export async function fetchBilibiliFavoriteTracks(mediaId, page = 1) {
+  const qs = new URLSearchParams({ page: String(Math.max(1, page)) });
+  const data = await biliFetch(`/favorites/${encodeURIComponent(mediaId)}/tracks?${qs}`);
+  return {
+    tracks: Array.isArray(data?.tracks) ? data.tracks : [],
+    hasMore: Boolean(data?.hasMore),
+    page: data?.page || page,
+  };
+}
+
 export async function fetchBilibiliDetails(track) {
   const data = await biliFetch('/video/details', {
     method: 'POST',

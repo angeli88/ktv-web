@@ -1,5 +1,6 @@
 import type {
   ArtistItem,
+  BiliFavoriteItem,
   ChartItem,
   MusicSource,
   PlayableTrack,
@@ -169,6 +170,38 @@ export async function fetchPlaylistTracks(
   if (options.scope === 'mine') params.set('scope', 'mine');
   const res = await fetch(`/api/music/playlists/${encodeURIComponent(playlistId)}/tracks?${params}`);
   const json = await parseApiJson<TracksPageResult>(res, '加载歌单歌曲失败');
+  return {
+    tracks: Array.isArray(json.tracks) ? json.tracks : [],
+    hasMore: Boolean(json.hasMore),
+    page: typeof json.page === 'number' ? json.page : page,
+    error: typeof json.error === 'string' ? json.error : undefined,
+  };
+}
+
+export async function fetchBiliFavorites(): Promise<{
+  favorites: BiliFavoriteItem[];
+  needLogin: boolean;
+}> {
+  const res = await fetch('/api/music/bilibili/favorites');
+  const json = await parseApiJson<{ favorites?: BiliFavoriteItem[]; needLogin?: boolean }>(
+    res,
+    '加载收藏夹失败',
+  );
+  return {
+    favorites: Array.isArray(json.favorites) ? json.favorites : [],
+    needLogin: Boolean(json.needLogin),
+  };
+}
+
+export async function fetchBiliFavoriteTracks(
+  mediaId: number,
+  page = 1,
+): Promise<TracksPageResult> {
+  const params = new URLSearchParams({ page: String(Math.max(1, page)) });
+  const res = await fetch(
+    `/api/music/bilibili/favorites/${encodeURIComponent(mediaId)}/tracks?${params}`,
+  );
+  const json = await parseApiJson<TracksPageResult>(res, '加载收藏夹歌曲失败');
   return {
     tracks: Array.isArray(json.tracks) ? json.tracks : [],
     hasMore: Boolean(json.hasMore),

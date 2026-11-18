@@ -9,8 +9,48 @@ import './Display.css';
 
 const MAX_RETRIES = 6;
 
+const VOLUME_STORAGE_KEY = 'ktv-display-volume-v3';
+const MUTED_STORAGE_KEY = 'ktv-display-muted-v3';
+
+function clampVolume(v: number) {
+  if (!Number.isFinite(v)) return 1;
+  return Math.min(1, Math.max(0, v));
+}
+
+function readStoredVolume() {
+  try {
+    const stored = localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (stored !== null) {
+      const raw = Number(stored);
+      if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    }
+  } catch {
+    // ignore
+  }
+  // 浏览器默认 1=系统满音量，听感通常偏大；起步给更温和的值，用户可再调
+  return 0.3;
+}
+
+function readStoredMuted() {
+  try {
+    return localStorage.getItem(MUTED_STORAGE_KEY) === '1';
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function writeStoredVolume(volume: number, muted: boolean) {
+  try {
+    localStorage.setItem(VOLUME_STORAGE_KEY, String(clampVolume(volume)));
+    localStorage.setItem(MUTED_STORAGE_KEY, muted ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
 export function Display() {
-  const { room, playNext, replay, togglePlay, seek, seekFlagRef, updatePlayerState } = useRoom();
+  const { room, playNext, replay, togglePlay, seek, seekFlagRef, updatePlayerState, setVolume } = useRoom();
   const audioRef = useRef<HTMLAudioElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playable, setPlayable] = useState<PlayableTrack | null>(null);
@@ -21,6 +61,8 @@ export function Display() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [uiVolume, setUiVolume] = useState(() => readStoredVolume());
+  const [uiMuted, setUiMuted] = useState(() => readStoredMuted());
   const lastTrackId = useRef<string | null>(null);
   const lastSyncRef = useRef(0);
   const audioReadyRef = useRef(false);
@@ -33,11 +75,32 @@ export function Display() {
   const wasPlayingRef = useRef(false);
   const ignoreMediaPauseRef = useRef(false);
   const userPausedRef = useRef(false);
+  const ignoreVolumeUntilRef = useRef(0);
+  const mediaVolumeRef = useRef(readStoredVolume());
+  const mediaMutedRef = useRef(readStoredMuted());
+  const loadGenRef = useRef(0);
   roomPlayingRef.current = room.playing;
   roomCurrentRef.current = room.current;
   playableRef.current = playable;
 
-  const mobileUrl = typeof window !== 'undefined' ? `${window.location.origin}/mobile` : '';
+  const [mobileUrl, setMobileUrl] = useState(() =>
+    typeof window !== 'undefined' ? `${window.location.origin}/mobile` : '',
+  );
+
+  useEffect(() => {
+    // 大屏用 localhost 打开时，二维码要指向局域网 IP 手机才能访问
+    const host = window.location.hostname;
+    if (host !== 'localhost' && host !== '127.0.0.1') return;
+    fetch('/api/lan-info')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.ip) {
+          setMobileUrl(`${window.location.protocol}//${data.ip}:${window.location.port}/mobile`);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const duration = room.duration || 0;
   const displayTime = localSeeking ? localSeek : currentTime;
   const progressPct = duration > 0 ? (displayTime / duration) * 100 : 0;
@@ -53,13 +116,137 @@ export function Display() {
     return (useVideo ? videoRef.current : audioRef.current) as HTMLMediaElement | null;
   }, [useVideo]);
 
+  // 浏览器 volume 只能是相对系统音量的 0~1 倍率，读不到真正的系统音量。
+  // 我们记住用户上次调节的倍率，切歌/切音视频源时复用，避免每次回到满音量。
+  const shouldIgnoreVolumeSync = useCallback(() => Date.now() < ignoreVolumeUntilRef.current, []);
+
+  const withIgnoredVolumeSync = useCallback((fn: () => void, ms = 500) => {
+    ignoreVolumeUntilRef.current = Math.max(ignoreVolumeUntilRef.current, Date.now() + ms);
+    try {
+      fn();
+    } finally {
+      ignoreVolumeUntilRef.current = Math.max(ignoreVolumeUntilRef.current, Date.now() + ms);
+    }
+  }, []);
+
+  const persistPreferredVolume = useCallback((volume: number, muted: boolean) => {
+    const vol = clampVolume(volume);
+    mediaVolumeRef.current = vol;
+    mediaMutedRef.current = muted;
+    setUiVolume(vol);
+    setUiMuted(muted);
+    writeStoredVolume(vol, muted);
+  }, []);
+
+  const applyPreferredVolume = useCallback((el: HTMLMediaElement | null | undefined, { muted }: { muted?: boolean } = {}) => {
+    if (!el) return;
+    const vol = clampVolume(mediaVolumeRef.current);
+    const nextMuted = muted ?? mediaMutedRef.current;
+    withIgnoredVolumeSync(() => {
+      try {
+        el.volume = vol;
+      } catch {
+        // ignore
+      }
+      try {
+        el.muted = nextMuted;
+      } catch {
+        // ignore
+      }
+    });
+  }, [withIgnoredVolumeSync]);
+
+  const setPlaybackVolume = useCallback((volume: number, muted = false) => {
+    persistPreferredVolume(volume, muted);
+    applyPreferredVolume(videoRef.current, { muted });
+    applyPreferredVolume(audioRef.current, { muted });
+  }, [persistPreferredVolume, applyPreferredVolume]);
+
+  // 手机端调音面板改的音量经房间状态同步到大屏
+  const lastRoomVolumeRef = useRef(room.volume);
+  useEffect(() => {
+    const v = room.volume;
+    if (!Number.isFinite(v)) return;
+    if (Math.abs(v - lastRoomVolumeRef.current) < 0.001) return;
+    lastRoomVolumeRef.current = v;
+    if (Math.abs(v - mediaVolumeRef.current) < 0.005) return;
+    setPlaybackVolume(v, v <= 0);
+  }, [room.volume, setPlaybackVolume]);
+
+  // 上报大屏实际音量，让手机端调音面板显示真实值
+  useEffect(() => {
+    void setVolume(mediaVolumeRef.current).catch(() => {});
+  }, [setVolume]);
+
+  const stopMediaElement = useCallback((el: HTMLMediaElement | null | undefined, { clearSrc = false } = {}) => {
+    if (!el) return;
+    try {
+      el.pause();
+    } catch {
+      // ignore
+    }
+    try {
+      // 临时静音打断残留声；不改 volume，也不写入偏好
+      withIgnoredVolumeSync(() => {
+        el.muted = true;
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      el.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    if (clearSrc) {
+      withIgnoredVolumeSync(() => {
+        try {
+          // 用无效空 data URL 打断 currentSrc，避免旧资源继续解码出声
+          el.removeAttribute('src');
+          el.src = 'about:blank';
+          el.removeAttribute('src');
+        } catch {
+          el.removeAttribute('src');
+        }
+        try {
+          el.srcObject = null;
+        } catch {
+          // ignore
+        }
+        el.removeAttribute('srcObject');
+        while (el.firstChild) el.removeChild(el.firstChild);
+        try {
+          el.load();
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }, [withIgnoredVolumeSync]);
+
+  const stopAllMedia = useCallback(
+    (opts?: { clearVideo?: boolean; clearAudio?: boolean }) => {
+      const clearVideo = opts?.clearVideo ?? false;
+      const clearAudio = opts?.clearAudio ?? false;
+      ignoreMediaPauseRef.current = true;
+      stopMediaElement(videoRef.current, { clearSrc: clearVideo });
+      stopMediaElement(audioRef.current, { clearSrc: clearAudio });
+      window.setTimeout(() => {
+        ignoreMediaPauseRef.current = false;
+      }, 300);
+    },
+    [stopMediaElement],
+  );
 
   const loadTrack = useCallback(async (item: QueueItem | null, attempt = 0) => {
+    const gen = loadGenRef.current;
+    const isStale = () => loadGenRef.current !== gen;
     if (!item) {
       setPlayable(null);
       loadingTrackIdRef.current = null;
       setLoading(false);
       setBuffering(false);
+      stopAllMedia({ clearVideo: true, clearAudio: true });
       return;
     }
     if (attempt === 0 && loadingTrackIdRef.current === item.id) return;
@@ -69,6 +256,7 @@ export function Display() {
     if (attempt === 0) setLoadError('');
     try {
       const details = await fetchTrackDetails(item);
+      if (isStale()) return;
       if (!details.audioUrl && !details.videoUrl) throw new Error('未获取到播放链接');
       setPlayable(details);
       setLoadError('');
@@ -77,10 +265,13 @@ export function Display() {
       setLoading(false);
       loadingTrackIdRef.current = null;
     } catch (e) {
+      if (isStale()) return;
       console.warn('[display] load track failed:', e);
       if (attempt < MAX_RETRIES) {
         const delay = Math.min(1000 * (attempt + 1), 6000);
-        window.setTimeout(() => loadTrack(item, attempt + 1), delay);
+        window.setTimeout(() => {
+          if (!isStale()) void loadTrack(item, attempt + 1);
+        }, delay);
         return;
       }
       const msg = e instanceof Error ? e.message : '歌曲加载失败';
@@ -89,16 +280,23 @@ export function Display() {
       setLoading(false);
       loadingTrackIdRef.current = null;
     }
-  }, []);
+  }, [stopAllMedia]);
+
+  const currentId = room.current?.id ?? null;
 
   useEffect(() => {
-    const id = room.current?.id ?? null;
+    const id = currentId;
     if (id === lastTrackId.current) return;
     lastTrackId.current = id;
+    loadGenRef.current += 1;
+    // 新歌先把加载锁清掉，避免上一首竞态残留的 id 让 loadTrack 误判为重复加载
+    loadingTrackIdRef.current = null;
     setCurrentTime(0);
     setPlayable(null);
     setLoadError('');
-    ignoreMediaPauseRef.current = true;
+    // 切歌先停掉上一首的 video/audio，避免视频切音频后旧声还在
+    stopAllMedia({ clearVideo: true, clearAudio: true });
+    audioReadyRef.current = false;
     if (!room.current) {
       setLoading(false);
       setBuffering(false);
@@ -110,9 +308,18 @@ export function Display() {
       userPausedRef.current = false;
     }
     loadTrack(room.current);
-  }, [room.current, loadTrack]);
+    return () => {
+      // 仅在真正切到另一首/卸载时才让加载失效；
+      // room.current 引用被刷新（同 id）导致的重建不应打断进行中的加载
+      if (lastTrackId.current !== id) {
+        loadGenRef.current += 1;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, loadTrack, stopAllMedia]);
 
   const attemptPlay = useCallback(async () => {
+    const gen = loadGenRef.current;
     const media = getMedia();
     const track = playableRef.current;
     const url = track?.videoUrl || track?.audioUrl;
@@ -121,7 +328,10 @@ export function Display() {
 
     const companion = useDashAV ? audioRef.current : null;
 
-    const playAll = async () => {
+    const playAll = async (opts?: { muted?: boolean }) => {
+      const muted = opts?.muted ?? false;
+      applyPreferredVolume(media, { muted });
+      if (companion) applyPreferredVolume(companion, { muted });
       const tasks = [media.play()];
       if (companion && track?.audioUrl) tasks.push(companion.play());
       await Promise.all(tasks);
@@ -130,7 +340,7 @@ export function Display() {
     try {
       await playAll();
       playAttemptRef.current = 0;
-      setLoadError((prev) => (prev.startsWith('浏览器拦截') ? '' : prev));
+      setLoadError((prev) => (/拦截|点击页面/.test(prev) ? '' : prev));
       return;
     } catch (e) {
       const name = e instanceof DOMException ? e.name : '';
@@ -141,24 +351,15 @@ export function Display() {
       // 浏览器自动播放策略：先静音开播，再立刻恢复声音（KTV 大屏常见兜底）
       if (autoplayBlocked) {
         try {
-          const prevMuted = media.muted;
-          const prevVol = media.volume;
-          const companionPrevMuted = companion?.muted;
-          const companionPrevVol = companion?.volume;
-          media.muted = true;
-          if (companion) companion.muted = true;
-          await playAll();
-          media.muted = prevMuted;
-          media.volume = prevVol;
-          if (companion) {
-            companion.muted = companionPrevMuted ?? false;
-            companion.volume = companionPrevVol ?? 1;
-          }
+          await playAll({ muted: true });
+          // 尝试解除静音；失败则保留静音画面并提示点击解锁
+          applyPreferredVolume(media, { muted: false });
+          if (companion) applyPreferredVolume(companion, { muted: false });
           // 若仍被静音锁定，保留 muted 以继续画面，并提示一次点击解锁
           if (media.muted) {
             setLoadError('浏览器拦截了自动出声，点击页面任意处恢复声音');
           } else {
-            setLoadError((prev) => (prev.startsWith('浏览器拦截') ? '' : prev));
+            setLoadError((prev) => (/拦截|点击页面/.test(prev) ? '' : prev));
           }
           playAttemptRef.current = 0;
           return;
@@ -174,7 +375,7 @@ export function Display() {
         playAttemptRef.current += 1;
         const delay = Math.min(800 * playAttemptRef.current, 5000);
         window.setTimeout(() => {
-          void attemptPlay();
+          if (loadGenRef.current === gen) void attemptPlay();
         }, delay);
         return;
       }
@@ -184,7 +385,7 @@ export function Display() {
       media.load();
       companion?.load();
     }
-  }, [getMedia, useDashAV]);
+  }, [getMedia, useDashAV, applyPreferredVolume]);
 
   useEffect(() => {
     const media = getMedia();
@@ -196,6 +397,7 @@ export function Display() {
     playAttemptRef.current = 0;
     ignoreMediaPauseRef.current = true;
 
+    let cancelled = false;
     let primaryReady = false;
     let companionReady = !companion;
 
@@ -226,6 +428,7 @@ export function Display() {
         loadAttemptRef.current += 1;
         const delay = Math.min(1000 * loadAttemptRef.current, 6000);
         window.setTimeout(() => {
+          if (cancelled) return;
           media.load();
           companion?.load();
         }, delay);
@@ -256,17 +459,22 @@ export function Display() {
 
     media.src = activePlayUrl;
     media.load();
+    // 新媒体 ready 前先写回偏好音量，避免沿用 stop 时的临时 muted / 浏览器默认值
+    applyPreferredVolume(media, { muted: mediaMutedRef.current });
+    if (companion) applyPreferredVolume(companion, { muted: mediaMutedRef.current });
+    // 主轨开始加载后再清非活动轨，避免其 load() 竞争打断主轨
     if (companion && playable?.audioUrl) {
       companion.src = playable.audioUrl;
       companion.load();
-    } else if (audioRef.current && !useVideo) {
-      // pure audio already handled via media=audioRef
     } else if (audioRef.current && useVideo && !useDashAV) {
-      audioRef.current.removeAttribute('src');
-      audioRef.current.load();
+      stopMediaElement(audioRef.current, { clearSrc: true });
+    }
+    if (!useVideo) {
+      stopMediaElement(videoRef.current, { clearSrc: true });
     }
 
     return () => {
+      cancelled = true;
       media.removeEventListener('canplay', markPrimaryReady);
       media.removeEventListener('canplaythrough', markPrimaryReady);
       media.removeEventListener('error', onStreamError);
@@ -274,8 +482,38 @@ export function Display() {
       companion?.removeEventListener('canplaythrough', markCompanionReady);
       companion?.removeEventListener('error', onStreamError);
       window.clearTimeout(fallbackTimer);
+      // effect 重建/切歌时先停当前绑定，防止旧轨继续播放
+      try {
+        media.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        companion?.pause();
+      } catch {
+        // ignore
+      }
     };
-  }, [activePlayUrl, attemptPlay, loadTrack, getMedia, useDashAV, useVideo, playable?.audioUrl]);
+  }, [activePlayUrl, attemptPlay, loadTrack, getMedia, useDashAV, useVideo, playable?.audioUrl, stopMediaElement, applyPreferredVolume]);
+
+  // 部分本地曲库是 HEVC/H.265，Chrome(Linux/旧版本) 能读出时长但解不出画面。
+  // 这种情况下视频会黑屏但音频继续，给用户明确提示而不是静默黑屏。
+  useEffect(() => {
+    if (!useVideo || !room.current) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const video = videoRef.current;
+      if (cancelled || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      if (video.videoWidth > 0) return;
+      setLoadError(
+        '当前浏览器不支持这个视频编码（HEVC/H.265），请改用 Chrome / Safari，或将视频转码为 H.264',
+      );
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [useVideo, currentId, activePlayUrl]);
 
   useEffect(() => {
     const media = getMedia();
@@ -290,7 +528,8 @@ export function Display() {
       // 程序化 pause 时忽略 video.onPause，避免状态来回打架
       ignoreMediaPauseRef.current = true;
       media.pause();
-      if (useDashAV) audioRef.current?.pause();
+      videoRef.current?.pause();
+      audioRef.current?.pause();
       playAttemptRef.current = 0;
       window.setTimeout(() => {
         ignoreMediaPauseRef.current = false;
@@ -354,8 +593,10 @@ export function Display() {
         audio.currentTime = video.currentTime;
       }
       // DASH 视频轨本身无声，控制条音量/静音映射到音轨即可
-      audio.volume = video.volume;
-      audio.muted = video.muted;
+      withIgnoredVolumeSync(() => {
+        audio.volume = video.volume;
+        audio.muted = video.muted;
+      });
       if (!video.paused && audio.paused) audio.play().catch(() => {});
       if (video.paused && !audio.paused) audio.pause();
     };
@@ -370,6 +611,8 @@ export function Display() {
     const onPause = () => {
       const audio = useDashAV ? audioRef.current : null;
       audio?.pause();
+      // 播放到自然结束的 pause 不算用户暂停，交给 onEnded 切歌
+      if (video.ended) return;
       if (ignoreMediaPauseRef.current || buffering || loading) return;
       userPausedRef.current = true;
       if (roomPlayingRef.current) {
@@ -390,10 +633,15 @@ export function Display() {
       });
     };
     const onVolume = () => {
+      // 忽略停播/切歌时的程序化 mute、load 重置，只记录用户手动调节
+      if (shouldIgnoreVolumeSync()) return;
+      persistPreferredVolume(video.volume, video.muted);
       const audio = useDashAV ? audioRef.current : null;
       if (!audio) return;
-      audio.volume = video.volume;
-      audio.muted = video.muted;
+      withIgnoredVolumeSync(() => {
+        audio.volume = video.volume;
+        audio.muted = video.muted;
+      });
     };
 
     video.addEventListener('play', onPlay);
@@ -408,7 +656,7 @@ export function Display() {
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('volumechange', onVolume);
     };
-  }, [useVideo, useDashAV, togglePlay, updatePlayerState, duration, buffering, loading]);
+  }, [useVideo, useDashAV, togglePlay, updatePlayerState, duration, buffering, loading, persistPreferredVolume, shouldIgnoreVolumeSync, withIgnoredVolumeSync]);
 
   const handleTimeUpdate = () => {
     const media = getMedia();
@@ -488,6 +736,17 @@ export function Display() {
     });
   }, [useVideo, videoTipsText, playable?.title, playable?.artist, room.current?.title, room.current?.artist, nextSong?.title, nextSong?.artist, loading, buffering]);
 
+  const needsUnlock = Boolean(loadError && /拦截|点击页面/.test(loadError));
+
+  const handleUnlock = useCallback(() => {
+    const media = getMedia();
+    if (media) applyPreferredVolume(media, { muted: false });
+    if (useDashAV && audioRef.current) {
+      applyPreferredVolume(audioRef.current, { muted: false });
+    }
+    void attemptPlay();
+  }, [attemptPlay, applyPreferredVolume, getMedia, useDashAV]);
+
   return (
     <div className={`display-page ${drawerOpen ? 'drawer-open' : ''} ${useVideo ? 'has-video' : ''}`}>
       <div className="display-bg" />
@@ -502,7 +761,11 @@ export function Display() {
       ) : (
         <header className="display-header">
           <div className="brand">
-            <span className="brand-icon">🎤</span>
+            <span className="brand-icon" aria-hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6.5-3.5a6.5 6.5 0 0 1-13 0M12 18v3.5M8.5 21.5h7" />
+              </svg>
+            </span>
             <div>
               <h1>KTV 点歌台</h1>
               <p>扫码点歌 · 大屏同唱</p>
@@ -549,7 +812,6 @@ export function Display() {
         ref={audioRef}
         className="audio-hidden"
         preload="auto"
-        autoPlay
         playsInline
         onTimeUpdate={useVideo ? undefined : handleTimeUpdate}
         onLoadedMetadata={useVideo ? undefined : handleLoadedMetadata}
@@ -560,7 +822,6 @@ export function Display() {
         ref={videoRef}
         className={useVideo ? 'display-video' : 'audio-hidden'}
         preload="auto"
-        autoPlay
         playsInline
         controls={useVideo}
         controlsList="nodownload"
@@ -569,10 +830,58 @@ export function Display() {
         onEnded={useVideo ? handleEnded : undefined}
       />
 
-      {loadError && <div className="display-play-error">{loadError}</div>}
+      {room.current && (loading || buffering) && !needsUnlock && (
+        <div className="display-buffering" aria-live="polite">
+          <span className="display-buffering-spinner" aria-hidden />
+          <span>{loading ? '正在加载歌曲…' : '正在缓冲媒体…'}</span>
+        </div>
+      )}
+
+      {needsUnlock && (
+        <div
+          className="display-unlock"
+          role="button"
+          tabIndex={0}
+          onClick={handleUnlock}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleUnlock();
+            }
+          }}
+          aria-label="轻触屏幕开始播放"
+        >
+          <div className="display-unlock-card">
+            <span className="display-unlock-ring" aria-hidden />
+            <span className="display-unlock-icon" aria-hidden>
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5.5v13l11-6.5-11-6.5z" />
+              </svg>
+            </span>
+            <p className="display-unlock-title">轻触屏幕，开始播放</p>
+            <p className="display-unlock-sub">浏览器拦截了自动播放，点一下即可解锁声音</p>
+          </div>
+        </div>
+      )}
+
+      {loadError && !needsUnlock && <div className="display-play-error">{loadError}</div>}
 
       <main className="display-main">
-        {!useVideo && (
+        {!room.current && (
+          <div className="display-idle">
+            <div className="display-idle-mic">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6.5-3.5a6.5 6.5 0 0 1-13 0M12 18v3.5M8.5 21.5h7" />
+              </svg>
+            </div>
+            <h2 className="display-idle-title">等待点歌</h2>
+            <p className="display-idle-sub">手机扫描右上角二维码，马上开唱</p>
+            <div className="display-idle-bars" aria-hidden>
+              <i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i />
+            </div>
+          </div>
+        )}
+        {!useVideo && room.current && (
           <div className="lyrics-wrap">
             <section className="lyrics-section">
               <LyricsScroller
@@ -629,9 +938,32 @@ export function Display() {
               value={displayTime}
               disabled={!room.current || !duration}
               onChange={(e) => handleSeekInput(Number(e.target.value))}
-              onMouseUp={handleSeekCommit}
-              onTouchEnd={handleSeekCommit}
+              onPointerUp={handleSeekCommit}
+              onKeyUp={handleSeekCommit}
               style={{ '--progress': `${progressPct}%` } as React.CSSProperties}
+            />
+          </div>
+
+          <div className="volume-row">
+            <div className="progress-times-inline">
+              <span className="time-label">音量</span>
+              <span className="time-label">{uiMuted ? '静音' : `${Math.round(uiVolume * 100)}%`}</span>
+            </div>
+            <input
+              type="range"
+              className="progress-slider volume-slider"
+              min={0}
+              max={1}
+              step={0.01}
+              value={uiMuted ? 0 : uiVolume}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setPlaybackVolume(next, next <= 0);
+              }}
+              onPointerUp={() => void setVolume(mediaVolumeRef.current).catch(() => {})}
+              onKeyUp={() => void setVolume(mediaVolumeRef.current).catch(() => {})}
+              style={{ '--progress': `${(uiMuted ? 0 : uiVolume) * 100}%` } as React.CSSProperties}
+              aria-label="播放音量"
             />
           </div>
 
@@ -681,6 +1013,25 @@ export function Display() {
               <span>切歌</span>
             </button>
           </div>
+        </div>
+
+        <div className="drawer-queue">
+          <h4 className="drawer-queue-title">播放队列{room.queue.length > 0 ? `（${room.queue.length}）` : ''}</h4>
+          {room.queue.length === 0 ? (
+            <p className="drawer-queue-empty">暂无待播歌曲，手机扫码点歌</p>
+          ) : (
+            <ul className="drawer-queue-list">
+              {room.queue.map((item, idx) => (
+                <li key={item.id} className="drawer-queue-item">
+                  <span className="drawer-queue-index">{idx + 1}</span>
+                  <div className="drawer-queue-info">
+                    <span className="drawer-queue-song">{item.title}</span>
+                    {item.artist ? <span className="drawer-queue-artist">{item.artist}</span> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </aside>
     </div>

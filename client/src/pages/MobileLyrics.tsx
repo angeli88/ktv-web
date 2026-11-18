@@ -9,6 +9,8 @@ export function MobileLyrics() {
   const { room } = useRoom();
   const [lrc, setLrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
 
   const current = room.current;
   const trackId = current?.id;
@@ -20,18 +22,23 @@ export function MobileLyrics() {
     if (!trackId || !track || track.id !== trackId) {
       setLrc(null);
       setLoading(false);
+      setLoadFailed(false);
       return;
     }
 
     let active = true;
     setLoading(true);
+    setLoadFailed(false);
 
     fetchTrackDetails(track)
       .then((details) => {
         if (active) setLrc(details.lrc ?? null);
       })
       .catch(() => {
-        if (active) setLrc(null);
+        if (active) {
+          setLrc(null);
+          setLoadFailed(true);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -40,7 +47,7 @@ export function MobileLyrics() {
     return () => {
       active = false;
     };
-  }, [trackId]);
+  }, [trackId, retryTick]);
 
   return (
     <div className="mobile-lyrics-page">
@@ -62,6 +69,18 @@ export function MobileLyrics() {
 
       <main className="mobile-lyrics-stage">
         {loading && !lrc && <p className="mobile-lyrics-hint">正在加载歌词…</p>}
+        {loadFailed && !loading && (
+          <p className="mobile-lyrics-hint">
+            歌词加载失败
+            <button
+              type="button"
+              className="mobile-lyrics-retry"
+              onClick={() => setRetryTick((t) => t + 1)}
+            >
+              重试
+            </button>
+          </p>
+        )}
         <div className="mobile-lyrics-scroller-wrap">
           <LyricsScroller
             lrc={lrc}

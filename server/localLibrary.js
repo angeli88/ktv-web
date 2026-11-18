@@ -6,6 +6,11 @@ const DEFAULT_ROOT = process.env.LOCAL_KTV_PATH || '/Users/li/KTV';
 const PAGE_SIZE = Math.max(1, Number(process.env.LOCAL_KTV_PAGE_SIZE || 20));
 
 let dbCache = { root: '', db: null, mtimeMs: 0 };
+let catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+let singerCache = { path: '', mtimeMs: 0, names: [] };
+
+const DEFAULT_SINGER_CSV =
+  process.env.LOCAL_SINGER_CSV || '/Users/li/Code/github/karaoke/static/file/singer_.csv';
 
 function resolveRoot() {
   return path.resolve(process.env.LOCAL_KTV_PATH || DEFAULT_ROOT);
@@ -37,42 +42,88 @@ function getDb() {
   return { root, db };
 }
 
-function parseSongName(name = '') {
-  const raw = String(name || '').trim();
-  if (!raw) return { title: '未知歌曲', artist: '本地曲库' };
+function normalizeArtist(artist = '') {
+  let value = String(artist || '').trim().toLowerCase().replace(/\s+/g, '').replace(/\./g, '');
+  value = value.replace(/gem/g, '邓紫棋');
+  value = value.replace(/(邓紫棋)+/g, '邓紫棋');
+  return value;
+}
 
-  // 「《歌名》歌手」
-  let m = raw.match(/^[《【\[](.+?)[》】\]]\s*(.+)$/);
-  if (m) {
-    return {
-      title: m[1].trim() || raw,
-      artist: m[2].trim().replace(/^[-_&]+/g, '').trim() || '本地曲库',
-    };
-  }
+function normalizeTitle(title = '') {
+  return String(title || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[（(].*?[）)]/g, '')
+    .replace(/[·・.…~～'"“”‘’]/g, '')
+    .replace(/(live|dj版)$/i, '');
+}
 
-  // 「歌手《歌名》」或「歌手【歌名】其余」
-  m = raw.match(/^(.+?)[《【\[](.+?)[》】\]](.*)$/);
-  if (m) {
-    const left = m[1].trim().replace(/[-_&]+$/g, '').trim();
-    const title = m[2].trim();
-    const right = m[3].trim().replace(/^[-_&]+/g, '').trim();
-    return {
-      title: title || raw,
-      artist: left || right || '本地曲库',
-    };
-  }
+function artistsCompatible(leftArtist, rightArtist) {
+  const left = normalizeArtist(leftArtist);
+  const right = normalizeArtist(rightArtist);
+  if (!left || !right || left === '本地曲库' || right === '本地曲库') return true;
+  return left === right || left.includes(right) || right.includes(left);
+}
 
-  // 「歌名_歌手」常见于 karaoke 入库；「歌手 - 歌名」常见于空格连字符命名
-  m = raw.match(/^(.+?)_([^_]+)$/);
-  if (m) {
-    return { title: m[1].trim() || raw, artist: m[2].trim() || '本地曲库' };
-  }
-  m = raw.match(/^(.+?)\s+[-—–]\s+(.+)$/);
-  if (m) {
-    return { title: m[2].trim() || raw, artist: m[1].trim() || '本地曲库' };
-  }
+function compactName(value) {
+  return String(value || '').toLowerCase().replace(/[\s.．·]/g, '');
+}
 
-  return { title: raw, artist: '本地曲库' };
+function loadSingers() {
+  const file = process.env.LOCAL_SINGER_CSV || DEFAULT_SINGER_CSV;
+  if (!fs.existsSync(file)) return [];
+  const st = fs.statSync(file);
+  if (singerCache.path === file && singerCache.mtimeMs === st.mtimeMs) return singerCache.names;
+
+  const names = [];
+  const seen = new Set();
+  const text = fs.readFileSync(file, 'utf8');
+  for (const line of text.split(/\r?\n/)) {
+    const comma = line.indexOf(',');
+    const name = (comma >= 0 ? line.slice(comma + 1) : '').trim();
+    if ([...name].length < 2) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  names.sort((a, b) => compactName(b).length - compactName(a).length);
+  singerCache = { path: file, mtimeMs: st.mtimeMs, names };
+  return names;
+}
+
+function matchSingers(filename) {
+  const names = loadSingers();
+  let rest = compactName(filename);
+  const found = [];
+  for (const name of names) {
+    const needle = compactName(name);
+    if (needle.length < 2 || !rest.includes(needle)) continue;
+    found.push(name);
+    rest = rest.replace(needle, '');
+  }
+  return found;
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function titleFromName(filename, artists) {
+  let title = String(filename || '');
+  for (const artist of artists) {
+    const chars = [...artist].filter((ch) => !/[\s.．·]/.test(ch)).map(escapeRegExp);
+    if (!chars.length) continue;
+    title = title.replace(new RegExp(chars.join('[\\s.．·]*'), 'ig'), ' ');
+  }
+  title = title
+    .replace(/[《》【】\[\]]/g, ' ')
+    .replace(/[_\u2014\u2013\uff0d-]+/g, ' ')
+    .replace(/\s*(?:国语|粤语|英语|日语|韩语|live|dj版)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return title || String(filename || '').trim();
 }
 
 function mediaPaths(root, name) {
@@ -85,7 +136,11 @@ function mediaPaths(root, name) {
 
 function mapRow(row, root, index = 0) {
   const name = String(row.name || '');
-  const parsed = parseSongName(name);
+  const artists = matchSingers(name);
+  const parsed = {
+    title: artists.length ? titleFromName(name, artists) : name,
+    artist: artists.join('、'),
+  };
   const files = mediaPaths(root, name);
   const hasVideo = fs.existsSync(files.video);
   return {
@@ -104,6 +159,47 @@ function mapRow(row, root, index = 0) {
   };
 }
 
+function trackScore(track) {
+  let score = 0;
+  if (track.artist && track.artist !== '本地曲库') score += 5;
+  if (track.hasVideo) score += 1;
+  if (!/[_\.]/.test(track.title)) score += 1;
+  return score;
+}
+
+function dedupeTracks(tracks) {
+  const kept = [];
+  for (const track of tracks) {
+    const index = kept.findIndex(
+      (item) => normalizeTitle(item.title) === normalizeTitle(track.title) && artistsCompatible(item.artist, track.artist),
+    );
+    if (index < 0) {
+      kept.push(track);
+      continue;
+    }
+    if (trackScore(track) > trackScore(kept[index])) kept[index] = track;
+  }
+  return kept;
+}
+
+function loadCatalog() {
+  const { root, db } = getDb();
+  loadSingers();
+  const mtimeMs = fs.statSync(dbPathFor(root)).mtimeMs;
+  const singerMtimeMs = singerCache.mtimeMs;
+  if (catalogCache.root === root && catalogCache.mtimeMs === mtimeMs && catalogCache.singerMtimeMs === singerMtimeMs) {
+    return catalogCache.tracks;
+  }
+
+  const rows = db.prepare('SELECT id, name FROM files ORDER BY id DESC').all();
+  const tracks = rows
+    .map((row, index) => mapRow(row, root, index))
+    .filter((track) => track.hasVideo);
+  const deduped = dedupeTracks(tracks).map((track, index) => ({ ...track, displayIndex: index + 1 }));
+  catalogCache = { root, mtimeMs, singerMtimeMs, tracks: deduped };
+  return deduped;
+}
+
 export function localLibraryHealth() {
   try {
     const { root, db } = getDb();
@@ -119,43 +215,29 @@ export function localLibraryHealth() {
 }
 
 export function searchLocal(keyword = '', page = 1) {
-  const { root, db } = getDb();
+  const all = loadCatalog();
   const pg = Math.max(1, Number(page) || 1);
   const offset = (pg - 1) * PAGE_SIZE;
-  const kw = String(keyword || '').trim();
-
-  let total = 0;
-  let rows = [];
-  if (kw) {
-    const like = `%${kw}%`;
-    total = Number(db.prepare('SELECT COUNT(*) AS c FROM files WHERE name LIKE ?').get(like)?.c || 0);
-    rows = db
-      .prepare('SELECT id, name FROM files WHERE name LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?')
-      .all(like, PAGE_SIZE, offset);
-  } else {
-    total = Number(db.prepare('SELECT COUNT(*) AS c FROM files').get()?.c || 0);
-    rows = db
-      .prepare('SELECT id, name FROM files ORDER BY id DESC LIMIT ? OFFSET ?')
-      .all(PAGE_SIZE, offset);
-  }
-
-  const tracks = rows
-    .map((row, idx) => mapRow(row, root, offset + idx))
-    .filter((t) => t.hasVideo);
-
+  const kw = String(keyword || '').trim().toLowerCase();
+  const matched = kw
+    ? all.filter((track) => `${track.title} ${track.artist} ${track.localName}`.toLowerCase().includes(kw))
+    : all;
+  const tracks = matched.slice(offset, offset + PAGE_SIZE).map((track, index) => ({
+    ...track,
+    displayIndex: offset + index + 1,
+  }));
   return {
     tracks,
-    hasMore: offset + PAGE_SIZE < total,
+    hasMore: offset + PAGE_SIZE < matched.length,
     page: pg,
-    total,
+    total: matched.length,
   };
 }
 
 export function getLocalSongById(id) {
-  const { root, db } = getDb();
-  const row = db.prepare('SELECT id, name FROM files WHERE id = ?').get(Number(id));
-  if (!row) throw new Error(`本地歌曲不存在: ${id}`);
-  const track = mapRow(row, root);
+  const root = resolveRoot();
+  const track = loadCatalog().find((item) => item.localId === Number(id));
+  if (!track) throw new Error(`本地歌曲不存在: ${id}`);
   if (!track.hasVideo) throw new Error(`本地视频不存在: ${track.localName}.mp4`);
   return { root, track, files: mediaPaths(root, track.localName) };
 }

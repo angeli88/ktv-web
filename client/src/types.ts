@@ -31,6 +31,14 @@ export interface QueueItem extends SearchTrack {
   addedAt: number;
 }
 
+export interface HistoryItem extends SearchTrack {
+  historyKey: string;
+  orderCount: number;
+  playCount: number;
+  lastOrderedAt: number;
+  lastPlayedAt: number;
+}
+
 export interface RoomState {
   queue: QueueItem[];
   current: QueueItem | null;
@@ -38,6 +46,7 @@ export interface RoomState {
   currentTime: number;
   duration: number;
   originalVocal: boolean;
+  volume: number;
 }
 
 export interface LrcLine {
@@ -45,7 +54,7 @@ export interface LrcLine {
   text: string;
 }
 
-export type MobileTab = 'order' | 'remote' | 'queue';
+export type MobileTab = 'order' | 'remote' | 'queue' | 'history';
 
 export interface ChartItem {
   id: string;
@@ -76,4 +85,11 @@ export interface PlaylistListResult {
   mine: PlaylistItem[];
   recommended: PlaylistItem[];
   needLogin: boolean;
+}
+
+export interface BiliFavoriteItem {
+  id: number;
+  title: string;
+  cover?: string | null;
+  mediaCount?: number;
 }

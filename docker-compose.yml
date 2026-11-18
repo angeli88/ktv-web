@@ -32,6 +32,25 @@ services:
     networks:
       - ktv
 
+  bili-api:
+    build: ./services/bilibili-bridge
+    ports:
+      - "8091:8091"
+    environment:
+      PORT: 8091
+      BILI_DATA_DIR: /data
+      http_proxy: ""
+      https_proxy: ""
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      no_proxy: ""
+      NO_PROXY: ""
+    volumes:
+      - ./server/data:/data
+    restart: unless-stopped
+    networks:
+      - ktv
+
   ktv-web:
     build: .
     ports:
@@ -41,14 +60,20 @@ services:
       PORT: 5173
       NCM_API_URL: http://ncm-api:3000
       QQ_API_URL: http://qq-api:8080
+      BILI_API_URL: http://bili-api:8091
+      LOCAL_KTV_PATH: /data/ktv
+      LOCAL_SINGER_CSV: /data/singers.csv
       QQ_PYTHON: python3
       QQ_PYTHONPATH: /app/qqmusic_api
       CREDENTIAL_CHECK_INTERVAL_MS: "1800000"
     volumes:
       - ./server/data:/app/server/data
+      - ${LOCAL_KTV_PATH:-/Users/li/KTV}:/data/ktv:ro
+      - ${LOCAL_SINGER_CSV:-/Users/li/Code/github/karaoke/static/file/singer_.csv}:/data/singers.csv:ro
     depends_on:
       - ncm-api
       - qq-api
+      - bili-api
     restart: unless-stopped
     networks:
       - ktv

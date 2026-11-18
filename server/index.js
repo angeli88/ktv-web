@@ -2,6 +2,7 @@ import { resolveLocalMediaPath, searchLocal, localLibraryHealth } from './localL
 import express from 'express';
 import { createServer } from 'http';
 import { Readable } from 'stream';
+import fs from 'fs';
 import { WebSocketServer } from 'ws';
 import path from 'path';
 import os from 'os';
@@ -41,12 +42,17 @@ import {
 } from './credentialRefresh.js';
 import { getCachedAudioPath } from './mediaCache.js';
 import { startDiscoveryCacheWarmup } from './discoveryPrefetch.js';
+import { clearHistory, listHistory, recordOrdered, recordPlayed } from './historyStore.js';
+import {
+  fetchBilibiliFavorites,
+  fetchBilibiliFavoriteTracks,
+} from './bilibiliBridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 5173;
 const isProd = process.env.NODE_ENV === 'production';
 
-/** @type {{ queue: object[]; current: object | null; playing: boolean; currentTime: number; duration: number; originalVocal: boolean }} */
+/** @type {{ queue: object[]; current: object | null; playing: boolean; currentTime: number; duration: number; originalVocal: boolean; volume: number; history: object[] }} */
 const room = {
   queue: [],
   current: null,
@@ -54,6 +60,8 @@ const room = {
   currentTime: 0,
   duration: 0,
   originalVocal: true,
+  volume: 1,
+  history: [],
 };
 
 let itemCounter = 0;
@@ -70,6 +78,8 @@ function snapshot() {
     currentTime: room.currentTime,
     duration: room.duration,
     originalVocal: room.originalVocal,
+    volume: room.volume,
+    history: room.history,
   };
 }
 
@@ -95,6 +105,7 @@ function broadcastPlayer(extra = {}) {
       currentTime: room.currentTime,
       duration: room.duration,
       originalVocal: room.originalVocal,
+      volume: room.volume,
       ...extra,
     },
   });
@@ -217,6 +228,29 @@ app.get('/api/music/search', async (req, res) => {
       ? '网易云 API (3000) 未启动，请等待 npm run dev:all 中 ncm 服务就绪'
       : msg;
     res.status(502).json({ error: hint });
+  }
+});
+
+app.get('/api/music/bilibili/favorites', async (_req, res) => {
+  try {
+    res.json(await fetchBilibiliFavorites());
+  } catch (e) {
+    if (e?.code === 'not_logged_in') {
+      return res.json({ favorites: [], needLogin: true });
+    }
+    res.status(502).json({ error: String(e?.message || e) });
+  }
+});
+
+app.get('/api/music/bilibili/favorites/:id/tracks', async (req, res) => {
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  try {
+    res.json(await fetchBilibiliFavoriteTracks(req.params.id, page));
+  } catch (e) {
+    if (e?.code === 'not_logged_in') {
+      return res.json({ tracks: [], hasMore: false, page, needLogin: true });
+    }
+    res.status(502).json({ error: String(e?.message || e) });
   }
 });
 
@@ -470,9 +504,31 @@ app.get('/api/local/media/:id', (req, res) => {
   try {
     const filePath = resolveLocalMediaPath(req.params.id);
     if (!filePath) return res.status(404).json({ error: 'local media missing' });
+    // 视频拖进度/续播依赖 Range；只声明不支持会让浏览器静默停播
+    const stat = fs.statSync(filePath);
+    const size = stat.size;
     res.set('Accept-Ranges', 'bytes');
     res.set('Cache-Control', 'public, max-age=3600');
-    res.sendFile(filePath);
+    res.type(path.extname(filePath));
+
+    const range = req.headers.range;
+    const m = range && /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m && (m[1] || m[2])) {
+      let start = m[1] ? parseInt(m[1], 10) : Math.max(0, size - parseInt(m[2], 10));
+      let end = m[1] ? (m[2] ? parseInt(m[2], 10) : size - 1) : size - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= size) {
+        res.set('Content-Range', `bytes */${size}`);
+        return res.status(416).end();
+      }
+      end = Math.min(end, size - 1);
+      res.status(206);
+      res.set('Content-Range', `bytes ${start}-${end}/${size}`);
+      res.set('Content-Length', end - start + 1);
+      fs.createReadStream(filePath, { start, end }).pipe(res);
+      return;
+    }
+    res.set('Content-Length', size);
+    fs.createReadStream(filePath).pipe(res);
   } catch (e) {
     res.status(404).json({ error: String(e?.message || e) });
   }
@@ -520,10 +576,12 @@ app.post('/api/queue', (req, res) => {
   };
   const wasIdle = !room.current;
   room.queue.push(item);
+  recordOrdered(item);
   prefetchTrackCache(item);
   if (!room.current) {
     room.current = room.queue.shift() || null;
     if (room.current) {
+      recordPlayed(room.current);
       room.playing = true;
       room.currentTime = 0;
       room.duration = 0;
@@ -551,6 +609,7 @@ app.delete('/api/queue/:id', (req, res) => {
   const id = req.params.id;
   if (room.current?.id === id) {
     room.current = room.queue.shift() || null;
+    recordPlayed(room.current);
     room.playing = !!room.current;
     room.currentTime = 0;
     room.duration = 0;
@@ -563,6 +622,7 @@ app.delete('/api/queue/:id', (req, res) => {
 
 app.post('/api/player/next', (_req, res) => {
   room.current = room.queue.shift() || null;
+  recordPlayed(room.current);
   room.playing = !!room.current;
   room.currentTime = 0;
   room.duration = 0;
@@ -608,6 +668,30 @@ app.post('/api/player/toggle-vocal', (_req, res) => {
   res.json(snapshot());
 });
 
+app.post('/api/player/volume', (req, res) => {
+  const v = Number(req.body?.volume);
+  if (!Number.isFinite(v)) {
+    return res.status(400).json({ error: 'invalid volume' });
+  }
+  room.volume = Math.min(1, Math.max(0, v));
+  broadcastPlayer();
+  res.json(snapshot());
+});
+
+app.get('/api/history', (req, res) => {
+  const sort = String(req.query.sort || 'played');
+  const limit = Number(req.query.limit || 100);
+  res.json({ history: listHistory({ sort, limit }) });
+});
+
+app.delete('/api/history', (_req, res) => {
+  res.json({ ok: clearHistory() });
+});
+
+app.get('/api/lan-info', (_req, res) => {
+  res.json({ ip: getLanIp() });
+});
+
 app.get('/api/qrcode', async (req, res) => {
   const host = req.headers['x-forwarded-host'] || req.headers.host;
   const proto = req.headers['x-forwarded-proto'] || req.protocol;
@@ -635,7 +719,7 @@ wss.on('connection', (ws) => {
     try {
       const msg = JSON.parse(String(raw));
       if (msg.type === 'player' && msg.payload) {
-        const { playing, currentTime, duration, originalVocal } = msg.payload;
+        const { playing, currentTime, duration, originalVocal, volume } = msg.payload;
         if (typeof playing === 'boolean') room.playing = playing;
         if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
           const pausingToZero = playing === false && currentTime === 0 && room.currentTime > 0.5;
@@ -643,6 +727,9 @@ wss.on('connection', (ws) => {
         }
         if (typeof duration === 'number') room.duration = duration;
         if (typeof originalVocal === 'boolean') room.originalVocal = originalVocal;
+        if (typeof volume === 'number' && Number.isFinite(volume)) {
+          room.volume = Math.min(1, Math.max(0, volume));
+        }
         broadcastPlayer(msg.payload.seek ? { seek: true } : {});
       }
     } catch {

@@ -8,6 +8,7 @@ const initial: RoomState = {
   currentTime: 0,
   duration: 0,
   originalVocal: true,
+  volume: 1,
 };
 
 function wsUrl() {
@@ -24,33 +25,49 @@ export function useRoom() {
   const seekFlagRef = useRef(false);
 
   const applyRoom = useCallback((data: Partial<RoomState> & RoomState) => {
-    setRoom({
+    setRoom((prev) => ({
       queue: data.queue ?? [],
       current: data.current ?? null,
       playing: data.playing ?? false,
       currentTime: data.currentTime ?? 0,
       duration: data.duration ?? 0,
       originalVocal: data.originalVocal ?? true,
-    });
+      volume:
+        typeof data.volume === 'number' && Number.isFinite(data.volume)
+          ? Math.min(1, Math.max(0, data.volume))
+          : prev.volume,
+    }));
   }, []);
 
   useEffect(() => {
-    const wsSyncedRef = { current: false };
+    let wsSynced = false;
+    let ws: WebSocket | null = null;
+    let retry = 0;
+    let retryTimer = 0;
+    let disposed = false;
 
-    fetch('/api/room')
-      .then((r) => r.json())
-      .then((data) => {
-        if (!wsSyncedRef.current) applyRoom(data);
-      })
-      .catch(() => {});
+    const fetchSnapshot = () =>
+      fetch('/api/room')
+        .then((r) => r.json())
+        .then((data) => {
+          if (!wsSynced) applyRoom(data);
+        })
+        .catch(() => {});
 
-    const ws = new WebSocket(wsUrl());
-    wsRef.current = ws;
-    ws.onmessage = (ev) => {
+    const connect = () => {
+      if (disposed) return;
+      wsSynced = false;
+      fetchSnapshot();
+      ws = new WebSocket(wsUrl());
+      wsRef.current = ws;
+      ws.onopen = () => {
+        retry = 0;
+      };
+      ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'sync') {
-          wsSyncedRef.current = true;
+          wsSynced = true;
           applyRoom(msg.payload);
         }
         if (msg.type === 'player') {
@@ -62,13 +79,32 @@ export function useRoom() {
             currentTime: p.currentTime ?? prev.currentTime,
             duration: p.duration ?? prev.duration,
             originalVocal: p.originalVocal ?? prev.originalVocal,
+            volume:
+              typeof p.volume === 'number' && Number.isFinite(p.volume)
+                ? Math.min(1, Math.max(0, p.volume))
+                : prev.volume,
           }));
         }
       } catch {
         /* ignore */
       }
+      };
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null;
+        if (disposed) return;
+        retry += 1;
+        const delay = Math.min(1000 * 2 ** (retry - 1), 15000);
+        retryTimer = window.setTimeout(connect, delay);
+      };
     };
-    return () => ws.close();
+
+    connect();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      if (wsRef.current === ws) wsRef.current = null;
+      ws?.close();
+    };
   }, [applyRoom]);
 
   const addToQueue = useCallback(async (track: SearchTrack) => {
@@ -77,27 +113,33 @@ export function useRoom() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ track }),
     });
+    if (!res.ok) throw new Error('点歌失败，请稍后重试');
     const data = await res.json();
     applyRoom(data);
+    return data as RoomState;
   }, [applyRoom]);
 
   const pinItem = useCallback(async (id: string) => {
     const res = await fetch(`/api/queue/${id}/pin`, { method: 'POST' });
+    if (!res.ok) throw new Error('置顶失败');
     applyRoom(await res.json());
   }, [applyRoom]);
 
   const removeItem = useCallback(async (id: string) => {
     const res = await fetch(`/api/queue/${id}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('删除失败');
     applyRoom(await res.json());
   }, [applyRoom]);
 
   const playNext = useCallback(async () => {
     const res = await fetch('/api/player/next', { method: 'POST' });
+    if (!res.ok) throw new Error('切歌失败');
     applyRoom(await res.json());
   }, [applyRoom]);
 
   const replay = useCallback(async () => {
     const res = await fetch('/api/player/replay', { method: 'POST' });
+    if (!res.ok) throw new Error('重唱失败');
     applyRoom(await res.json());
   }, [applyRoom]);
 
@@ -107,6 +149,19 @@ export function useRoom() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentTime }),
     });
+    if (!res.ok) throw new Error('进度调整失败');
+    applyRoom(await res.json());
+  }, [applyRoom]);
+
+  const setVolume = useCallback(async (volume: number) => {
+    const v = Math.min(1, Math.max(0, volume));
+    setRoom((prev) => ({ ...prev, volume: v }));
+    const res = await fetch('/api/player/volume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ volume: v }),
+    });
+    if (!res.ok) throw new Error('音量调整失败');
     applyRoom(await res.json());
   }, [applyRoom]);
 
@@ -124,6 +179,7 @@ export function useRoom() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      if (!res.ok) throw new Error('播放状态同步失败');
       const data = await res.json().catch(() => ({}));
       setRoom((prev) => ({
         ...prev,
@@ -161,12 +217,13 @@ export function useRoom() {
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'player', payload }));
+        } else {
+          fetch('/api/player/state', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).catch(() => {});
         }
-        fetch('/api/player/state', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }).catch(() => {});
         return next;
       });
     },
@@ -182,6 +239,7 @@ export function useRoom() {
     playNext,
     replay,
     seek,
+    setVolume,
     togglePlay,
     toggleVocal,
     updatePlayerState,

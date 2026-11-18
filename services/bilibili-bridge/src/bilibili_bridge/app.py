@@ -6,7 +6,7 @@ from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import auth, media, search
+from . import auth, favorites, media, search
 from .envelope import err, ok
 
 app = FastAPI(title="bilibili-bridge", version="0.1.0")
@@ -104,6 +104,29 @@ async def search_suggest(term: str = Query(..., min_length=1)) -> dict[str, Any]
         return ok(await search.search_suggest(term))
     except Exception as exc:  # noqa: BLE001
         return err("upstream_error", f"联想失败: {exc}")
+
+
+@app.get("/favorites")
+async def favorites_list() -> dict[str, Any]:
+    try:
+        return ok(await favorites.list_favorites())
+    except PermissionError as exc:
+        return err("not_logged_in", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err("upstream_error", f"获取收藏夹失败: {exc}")
+
+
+@app.get("/favorites/{media_id}/tracks")
+async def favorites_tracks(
+    media_id: int,
+    page: int = Query(1, ge=1),
+) -> dict[str, Any]:
+    try:
+        return ok(await favorites.list_favorite_tracks(media_id, page))
+    except PermissionError as exc:
+        return err("not_logged_in", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return err("upstream_error", f"获取收藏夹内容失败: {exc}")
 
 
 @app.get("/video/info")

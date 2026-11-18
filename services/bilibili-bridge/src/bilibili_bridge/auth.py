@@ -4,6 +4,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,18 @@ from bilibili_api import user
 from bilibili_api.login_v2 import QrCodeLogin, QrCodeLoginChannel, QrCodeLoginEvents
 from bilibili_api.utils.network import Credential
 
-DATA_DIR = Path(__file__).resolve().parents[4] / "server" / "data"
+def _default_data_dir() -> Path:
+    # Docker / 显式挂载优先；本地开发回退到仓库 server/data
+    env = os.environ.get("BILI_DATA_DIR") or os.environ.get("KTV_DATA_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+    try:
+        return Path(__file__).resolve().parents[4] / "server" / "data"
+    except IndexError:
+        return Path.cwd() / "data"
+
+
+DATA_DIR = _default_data_dir()
 CREDENTIAL_FILE = DATA_DIR / "bilibili_credential.json"
 
 _qr_sessions: dict[str, dict[str, Any]] = {}

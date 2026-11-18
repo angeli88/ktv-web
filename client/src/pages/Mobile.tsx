@@ -4,6 +4,8 @@ import { formatTime, useRoom } from '../hooks/useRoom';
 import {
   fetchArtistList,
   fetchArtistTracks,
+  fetchBiliFavorites,
+  fetchBiliFavoriteTracks,
   fetchChartList,
   fetchChartTracks,
   fetchLocalTracks,
@@ -13,7 +15,9 @@ import {
 } from '../lib/musicApi';
 import type {
   ArtistItem,
+  BiliFavoriteItem,
   ChartItem,
+  HistoryItem,
   MobileTab,
   MusicSource,
   PlaylistItem,
@@ -32,17 +36,175 @@ type OrderPanel =
   | { kind: 'charts' }
   | { kind: 'artists' }
   | { kind: 'playlists'; needLogin: boolean }
+  | { kind: 'favorites'; needLogin: boolean }
   | { kind: 'artist'; artist: ArtistItem }
-  | { kind: 'playlist'; playlist: PlaylistItem; scope: 'mine' | 'recommended' };
+  | { kind: 'playlist'; playlist: PlaylistItem; scope: 'mine' | 'recommended' }
+  | { kind: 'favorite'; favorite: BiliFavoriteItem };
 
 const FEATURED_CHART_RE = /热歌|飙升|新歌|流行|抖音|巅峰/;
 
+const ICONS = {
+  mic: 'M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 1 0-7 0v5A3.5 3.5 0 0 0 12 15Zm6.5-3.5a6.5 6.5 0 0 1-13 0M12 18v3.5M8.5 21.5h7',
+  remote: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm5 11.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM9.5 6.5h5',
+  queue: 'M9 6h11M9 12h11M9 18h11M4.5 6v.01M4.5 12v.01M4.5 18v.01',
+  history: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-14v5l3.5 2',
+  chart: 'M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 7.7l5.4-.8L12 2z',
+  artist: 'M12 14a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 7c0-3.3 3.1-5 7-5s7 1.7 7 5',
+  playlist: 'M4 6h16M4 12h10M4 18h7M17 14v7m0 0-2.5-2.5M17 21l2.5-2.5',
+  favorite: 'M12 21s-7.5-4.6-9.5-9A5.5 5.5 0 0 1 12 6.5 5.5 5.5 0 0 1 21.5 12c-2 4.4-9.5 9-9.5 9z',
+  tune: 'M6 8V4m0 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 4v8m6-16v4m0 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 4v4m6-14v2m0 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 4v8',
+  lyrics: 'M8 4h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm2 5h4m-4 4h4m-4 4h2',
+  play: 'M8 5.5v13l11-6.5-11-6.5z',
+  pause: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z',
+  search: 'M10.5 18a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15zm10.5 3.5L16 16.5',
+} as const;
+
+type IconName = keyof typeof ICONS;
+
+const SWIPE_REVEAL = 84;
+
+function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d={ICONS[name]} />
+    </svg>
+  );
+}
+
+function SwipeRow({
+  children,
+  onDelete,
+}: {
+  children: React.ReactNode;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [dragX, setDragX] = useState(0);
+  const dragRef = useRef<{ x: number; y: number; base: number; active: boolean } | null>(null);
+  const offsetRef = useRef(0);
+  const suppressClickRef = useRef(false);
+
+  const setOffset = (value: number) => {
+    offsetRef.current = value;
+    setDragX(value);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    suppressClickRef.current = false;
+    dragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      base: open ? -SWIPE_REVEAL : 0,
+      active: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy)) return;
+      drag.active = true;
+      suppressClickRef.current = true;
+      setDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    setOffset(Math.min(0, Math.max(-SWIPE_REVEAL, drag.base + dx)));
+  };
+
+  const handlePointerEnd = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag?.active) return;
+    setDragging(false);
+    const nextOpen = offsetRef.current < -SWIPE_REVEAL / 2;
+    setOpen(nextOpen);
+    setOffset(nextOpen ? -SWIPE_REVEAL : 0);
+  };
+
+  const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (open) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setOffset(0);
+    }
+  };
+
+  const translate = dragging ? dragX : open ? -SWIPE_REVEAL : 0;
+
+  return (
+    <div className={`swipe-row ${open ? 'is-open' : ''}`}>
+      <button
+        type="button"
+        className="swipe-delete"
+        tabIndex={open ? 0 : -1}
+        aria-hidden={!open}
+        onClick={() => {
+          setOpen(false);
+          setOffset(0);
+          onDelete();
+        }}
+      >
+        删除
+      </button>
+      <div
+        className={`swipe-content ${dragging ? 'is-dragging' : ''}`}
+        style={{ transform: `translateX(${translate}px)` }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onClickCapture={handleClickCapture}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function relativeTime(ts: number) {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
 export function Mobile() {
-  const { room, addToQueue, pinItem, removeItem, playNext, replay, seek, togglePlay, toggleVocal } =
+  const { room, addToQueue, pinItem, removeItem, playNext, replay, seek, setVolume, togglePlay } =
     useRoom();
   const [tab, setTab] = useState<MobileTab>('remote');
   const [keyword, setKeyword] = useState('');
   const [searchSources, setSearchSources] = useState<MusicSource[]>(['local']);
+  const searchSourcesRef = useRef<MusicSource[]>(['local']);
   const [results, setResults] = useState<SearchTrack[]>([]);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -66,6 +228,9 @@ export function Mobile() {
   const [recommendedPlaylists, setRecommendedPlaylists] = useState<PlaylistItem[]>([]);
   const [playlistNeedLogin, setPlaylistNeedLogin] = useState(false);
   const [playlistsLoading, setPlaylistsLoading] = useState(false);
+  const [biliFavorites, setBiliFavorites] = useState<BiliFavoriteItem[]>([]);
+  const [favoriteNeedLogin, setFavoriteNeedLogin] = useState(false);
+  const [favoritesLoading, setFavoritesLoading] = useState(false);
   const [panelTracks, setPanelTracks] = useState<SearchTrack[]>([]);
   const [panelLoading, setPanelLoading] = useState(false);
   const [panelLoadingMore, setPanelLoadingMore] = useState(false);
@@ -73,39 +238,77 @@ export function Mobile() {
   const [panelHasMore, setPanelHasMore] = useState(false);
   const contentRef = useRef<HTMLElement>(null);
   const loadMoreRef = useRef<HTMLLIElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [toast, setToast] = useState('');
   const [showTuning, setShowTuning] = useState(false);
   const [seeking, setSeeking] = useState(false);
   const [localSeek, setLocalSeek] = useState(0);
+  const [volDragging, setVolDragging] = useState(false);
+  const [localVol, setLocalVol] = useState(() =>
+    Number.isFinite(room.volume) ? room.volume : 1,
+  );
+  const [addingUid, setAddingUid] = useState<string | null>(null);
+  const toastTimerRef = useRef(0);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [historySort, setHistorySort] = useState<'played' | 'frequent'>('played');
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const historyLoadedRef = useRef(false);
 
   useEffect(() => {
     if (!seeking) setLocalSeek(room.currentTime);
   }, [room.currentTime, seeking]);
 
-  const showToast = (msg: string) => {
+  useEffect(() => {
+    if (!volDragging && Number.isFinite(room.volume)) setLocalVol(room.volume);
+  }, [room.volume, volDragging]);
+
+  const showToast = useCallback((msg: string) => {
+    window.clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 2200);
-  };
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2200);
+  }, []);
+
+  const loadHistory = useCallback(async (sort: 'played' | 'frequent') => {
+    setHistoryLoading(true);
+    try {
+      const res = await fetch(`/api/history?sort=${sort}&limit=100`);
+      const data = await res.json().catch(() => ({}));
+      setHistory(Array.isArray(data.history) ? data.history : []);
+    } catch {
+      showToast('加载历史失败');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (tab !== 'history') return;
+    void loadHistory(historySort);
+    historyLoadedRef.current = true;
+  }, [tab, historySort, loadHistory]);
 
   const toggleSearchSource = (source: MusicSource) => {
-    setSearchSources((prev) => {
+    const next = (() => {
+      const prev = searchSourcesRef.current;
       if (prev.includes(source)) {
         const next = prev.filter((s) => s !== source);
         return next.length ? next : prev;
       }
       return [...prev, source];
-    });
+    })();
+    searchSourcesRef.current = next;
+    setSearchSources(next);
+    if (keyword.trim()) void runSearch(next);
   };
 
-  const handleSearch = async (e?: FormEvent) => {
-    e?.preventDefault();
+  const runSearch = async (sources = searchSourcesRef.current) => {
     const kw = keyword.trim();
     if (!kw) {
       setOrderMode('browse');
       setResults([]);
       return;
     }
-    if (!searchSources.length) {
+    if (!sources.length) {
       showToast('请至少选择一个搜索源');
       return;
     }
@@ -113,7 +316,7 @@ export function Mobile() {
     setOrderPanel(null);
     setSearching(true);
     try {
-      const { tracks, hasMore: more } = await searchTracks(kw, searchSources, 1);
+      const { tracks, hasMore: more } = await searchTracks(kw, sources, 1);
       setResults(tracks);
       setSearchPage(1);
       setHasMore(more);
@@ -123,6 +326,11 @@ export function Mobile() {
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = (e?: FormEvent) => {
+    e?.preventDefault();
+    void runSearch();
   };
 
   const loadMore = useCallback(async () => {
@@ -150,6 +358,12 @@ export function Mobile() {
       if (page === 1) setBrowseLoading(true);
       else setBrowseLoadingMore(true);
       try {
+        if (browseSource === 'bilibili') {
+          setBrowseTracks([]);
+          setBrowsePage(1);
+          setBrowseHasMore(false);
+          return;
+        }
         const result =
           browseSource === 'local'
             ? await fetchLocalTracks(page)
@@ -185,17 +399,19 @@ export function Mobile() {
 
   const loadPanelTracks = useCallback(
     async (panel: OrderPanel, page: number, append: boolean) => {
-      if (panel.kind !== 'artist' && panel.kind !== 'playlist') return;
+      if (panel.kind !== 'artist' && panel.kind !== 'playlist' && panel.kind !== 'favorite') return;
       if (page === 1) setPanelLoading(true);
       else setPanelLoadingMore(true);
       try {
         const result =
           panel.kind === 'artist'
             ? await fetchArtistTracks(panel.artist.source, panel.artist.id, page)
-            : await fetchPlaylistTracks(panel.playlist.source, panel.playlist.id, page, {
-                dirid: panel.playlist.dirid,
-                scope: panel.scope,
-              });
+            : panel.kind === 'favorite'
+              ? await fetchBiliFavoriteTracks(panel.favorite.id, page)
+              : await fetchPlaylistTracks(panel.playlist.source, panel.playlist.id, page, {
+                  dirid: panel.playlist.dirid,
+                  scope: panel.scope,
+                });
         if (result.error && page === 1) showToast(result.error);
         setPanelTracks((prev) => {
           if (!append) return result.tracks;
@@ -216,7 +432,7 @@ export function Mobile() {
 
   const loadPanelMore = useCallback(async () => {
     if (!orderPanel || panelLoading || panelLoadingMore || !panelHasMore) return;
-    if (orderPanel.kind !== 'artist' && orderPanel.kind !== 'playlist') return;
+    if (orderPanel.kind !== 'artist' && orderPanel.kind !== 'playlist' && orderPanel.kind !== 'favorite') return;
     await loadPanelTracks(orderPanel, panelPage + 1, true);
   }, [orderPanel, panelLoading, panelLoadingMore, panelHasMore, panelPage, loadPanelTracks]);
 
@@ -250,13 +466,44 @@ export function Mobile() {
     }
   };
 
+  const openFavorites = async () => {
+    setFavoritesLoading(true);
+    try {
+      const { favorites, needLogin } = await fetchBiliFavorites();
+      setBiliFavorites(favorites);
+      setFavoriteNeedLogin(needLogin);
+      setOrderPanel({ kind: 'favorites', needLogin });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '加载收藏夹失败');
+    } finally {
+      setFavoritesLoading(false);
+    }
+  };
+
+  const selectFavorite = (favorite: BiliFavoriteItem) => {
+    setOrderPanel({ kind: 'favorite', favorite });
+    setPanelTracks([]);
+    setPanelPage(1);
+    setPanelHasMore(false);
+  };
+
   const switchBrowseSource = useCallback((source: MusicSource) => {
     setBrowseSource((prev) => {
       if (prev === source) return prev;
       setOrderPanel(null);
       return source;
     });
+    searchSourcesRef.current = [source];
+    setSearchSources([source]);
   }, []);
+
+  const handleSourceChip = (source: MusicSource) => {
+    if (orderMode === 'search') {
+      toggleSearchSource(source);
+      return;
+    }
+    switchBrowseSource(source);
+  };
 
   useEffect(() => {
     setActiveChartId(null);
@@ -297,6 +544,10 @@ export function Mobile() {
       setOrderPanel({ kind: 'playlists', needLogin: playlistNeedLogin });
       return;
     }
+    if (orderPanel.kind === 'favorite') {
+      setOrderPanel({ kind: 'favorites', needLogin: favoriteNeedLogin });
+      return;
+    }
     setOrderPanel(null);
   };
 
@@ -304,7 +555,7 @@ export function Mobile() {
     if (tab !== 'order') return;
     let cancelled = false;
     setCharts([]);
-    if (browseSource === 'local') {
+    if (browseSource === 'local' || browseSource === 'bilibili') {
       setActiveChartId(null);
       return;
     }
@@ -342,31 +593,39 @@ export function Mobile() {
 
   useEffect(() => {
     if (!orderPanel) return;
-    if (orderPanel.kind === 'artist' || orderPanel.kind === 'playlist') {
+    if (
+      orderPanel.kind === 'artist' ||
+      orderPanel.kind === 'playlist' ||
+      orderPanel.kind === 'favorite'
+    ) {
       loadPanelTracks(orderPanel, 1, false);
     }
   }, [orderPanel, loadPanelTracks]);
 
+  const isTrackPanel =
+    orderPanel?.kind === 'artist' ||
+    orderPanel?.kind === 'playlist' ||
+    orderPanel?.kind === 'favorite';
   const listHasMore =
-    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+    isTrackPanel
       ? panelHasMore
       : orderMode === 'search'
         ? hasMore
         : browseHasMore;
   const listLength =
-    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+    isTrackPanel
       ? panelTracks.length
       : orderMode === 'search'
         ? results.length
         : browseTracks.length;
   const listLoadMore =
-    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+    isTrackPanel
       ? loadPanelMore
       : orderMode === 'search'
         ? loadMore
         : loadBrowseMore;
   const listLoadingMore =
-    orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist'
+    isTrackPanel
       ? panelLoadingMore
       : orderMode === 'search'
         ? loadingMore
@@ -397,19 +656,46 @@ export function Mobile() {
         {showRank && <span className="track-rank">{idx + 1}</span>}
         <div className="track-info">
           <span className="track-title">{t.title}</span>
-          <span className="track-artist">{t.artist}</span>
+          {t.artist ? <span className="track-artist">{t.artist}</span> : null}
         </div>
         <span className={`source-tag source-${t.source}`}>{SOURCE_LABEL[t.source]}</span>
-        <button type="button" className="btn-add" onClick={() => handleAdd(t)}>
-          点歌
+        <button
+          type="button"
+          className="btn-add"
+          disabled={addingUid !== null}
+          onClick={() => handleAdd(t)}
+        >
+          {addingUid === t.uid ? '点歌中…' : '点歌'}
         </button>
       </li>
     ));
 
   const handleAdd = async (track: SearchTrack) => {
-    await addToQueue(track);
-    showToast(`已点歌：${track.title}`);
+    if (addingUid) return;
+    setAddingUid(track.uid);
+    try {
+      const data = await addToQueue(track);
+      // 提示排第几位（含正在唱的）；刚点上立即开唱时不显示位次
+      const pos = data.queue.length + (data.current ? 1 : 0);
+      const posText = pos > 1 ? `（第 ${pos} 位）` : '';
+      showToast(`已点歌${posText}：${track.title}`);
+      // 点歌计数已更新，下次进历史页刷新
+      historyLoadedRef.current = false;
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '点歌失败，请稍后重试');
+    } finally {
+      setAddingUid(null);
+    }
   };
+
+  const handleAction = useCallback(
+    (action: () => Promise<unknown>, fallback: string) => {
+      void action().catch((e) => {
+        showToast(e instanceof Error ? e.message : fallback);
+      });
+    },
+    [showToast],
+  );
 
   const nextSong = room.queue[0];
   const displayTime = seeking ? localSeek : room.currentTime;
@@ -422,7 +708,33 @@ export function Mobile() {
 
   const handleSeekEnd = async () => {
     setSeeking(false);
-    await seek(localSeek);
+    try {
+      await seek(localSeek);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '进度调整失败');
+    }
+  };
+
+  const handleVolumeEnd = async () => {
+    setVolDragging(false);
+    try {
+      await setVolume(localVol);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '音量调整失败');
+    }
+  };
+
+  const clearHistory = async () => {
+    if (!window.confirm('确定清空播放历史吗？清空后无法恢复。')) return;
+    try {
+      const res = await fetch('/api/history', { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error('清空失败');
+      setHistory([]);
+      showToast('播放历史已清空');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '清空历史失败');
+    }
   };
 
   const allQueue = [
@@ -442,10 +754,13 @@ export function Mobile() {
         {tab === 'remote' && (
           <div className="tab-remote">
             <div className="status-card">
-              <p className="status-title">
-                {room.current ? room.current.title : '暂未开始播放'}
+              <p className="status-kicker">
+                <i className={`status-dot ${room.playing ? 'live' : ''}`} aria-hidden />
+                {room.current ? (room.playing ? '正在演唱' : '已暂停') : '等待点歌'}
               </p>
-              <p className="status-sub">
+              <p className="status-title">{room.current ? room.current.title : '暂未开始播放'}</p>
+              <p className="status-sub">{room.current?.artist || '手机扫码点歌，马上开唱'}</p>
+              <p className="status-next">
                 {nextSong ? `下一首：${nextSong.title}` : '暂无下一首歌曲'}
               </p>
             </div>
@@ -464,14 +779,19 @@ export function Mobile() {
                 value={displayTime}
                 disabled={!room.current || !room.duration}
                 onChange={(e) => handleSeekChange(Number(e.target.value))}
-                onMouseUp={handleSeekEnd}
-                onTouchEnd={handleSeekEnd}
+                onPointerUp={handleSeekEnd}
+                onKeyUp={handleSeekEnd}
                 style={{ '--progress': `${displayProgress}%` } as React.CSSProperties}
               />
             </div>
 
             <div className="control-row-main">
-              <button type="button" className="btn-circle btn-replay" onClick={() => replay()} disabled={!room.current}>
+              <button
+                type="button"
+                className="btn-circle btn-replay"
+                onClick={() => handleAction(replay, '重唱失败')}
+                disabled={!room.current}
+              >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                   <path d="M3 3v5h5" />
@@ -479,12 +799,27 @@ export function Mobile() {
                 <span>重唱</span>
               </button>
 
-              <div className="logo-circle">
-                <span className="logo-emoji">🦜</span>
-                <span className="logo-mic">🎤</span>
-              </div>
+              <button
+                type="button"
+                className={`logo-circle logo-play-toggle ${room.playing ? 'is-playing' : ''}`}
+                onClick={() => handleAction(() => togglePlay(displayTime), '操作失败')}
+                disabled={!room.current}
+                aria-label={room.playing ? '暂停' : '播放'}
+              >
+                {room.playing ? (
+                  <span className="logo-bars" aria-hidden>
+                    <i /><i /><i /><i /><i />
+                  </span>
+                ) : (
+                  <Icon name="play" size={46} />
+                )}
+              </button>
 
-              <button type="button" className="btn-circle btn-skip" onClick={() => playNext()}>
+              <button
+                type="button"
+                className="btn-circle btn-skip"
+                onClick={() => handleAction(playNext, '切歌失败')}
+              >
                 <svg viewBox="0 0 24 24" fill="currentColor">
                   <path d="M5 5v14l11-7z" />
                   <path d="M18 5v14h2V5h-2z" />
@@ -494,35 +829,24 @@ export function Mobile() {
             </div>
 
             <div className="control-row-sub">
-              <button
-                type="button"
-                className={`action-card ${room.originalVocal ? 'active' : ''}`}
-                onClick={() => toggleVocal()}
-              >
-                <span className="action-icon icon-vocal">♪</span>
-                <span>{room.originalVocal ? '原唱' : '伴唱'}</span>
-              </button>
-              <button
-                type="button"
-                className="action-card action-play"
-                onClick={() => togglePlay(displayTime)}
-                disabled={!room.current}
-              >
-                <span className="action-icon icon-play">{room.playing ? '⏸' : '▶'}</span>
-                <span>{room.playing ? '暂停' : '开始'}</span>
-              </button>
               <button type="button" className="action-card" onClick={() => setShowTuning((v) => !v)}>
-                <span className="action-icon icon-tune">🎚</span>
+                <span className="action-icon icon-tune">
+                  <Icon name="tune" size={24} />
+                </span>
                 <span>调音</span>
               </button>
               {room.current ? (
                 <Link to="/mobile/lyrics" className="action-card action-lyrics">
-                  <span className="action-icon icon-lyrics">📝</span>
+                  <span className="action-icon icon-lyrics">
+                    <Icon name="lyrics" size={24} />
+                  </span>
                   <span>歌词</span>
                 </Link>
               ) : (
                 <span className="action-card action-lyrics disabled" aria-disabled>
-                  <span className="action-icon icon-lyrics">📝</span>
+                  <span className="action-icon icon-lyrics">
+                    <Icon name="lyrics" size={24} />
+                  </span>
                   <span>歌词</span>
                 </span>
               )}
@@ -531,18 +855,43 @@ export function Mobile() {
             {showTuning && (
               <div className="tuning-panel">
                 <label>
+                  <span className="tuning-label-row">
+                    音量
+                    <span className="tuning-value">{Math.round(localVol * 100)}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    className="progress-slider"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={localVol}
+                    onChange={(e) => {
+                      setVolDragging(true);
+                      setLocalVol(Number(e.target.value));
+                    }}
+                    onPointerUp={handleVolumeEnd}
+                    onKeyUp={handleVolumeEnd}
+                    style={{ '--progress': `${localVol * 100}%` } as React.CSSProperties}
+                  />
+                </label>
+                <label>
                   播放进度微调
                   <input
                     type="range"
+                    className="progress-slider"
                     min={0}
                     max={room.duration || 100}
+                    step={0.5}
                     value={displayTime}
+                    disabled={!room.current || !room.duration}
                     onChange={(e) => handleSeekChange(Number(e.target.value))}
-                    onMouseUp={handleSeekEnd}
-                    onTouchEnd={handleSeekEnd}
+                    onPointerUp={handleSeekEnd}
+                    onKeyUp={handleSeekEnd}
+                    style={{ '--progress': `${displayProgress}%` } as React.CSSProperties}
                   />
                 </label>
-                <p className="tuning-hint">拖动上方进度条可跳转播放位置</p>
+                <p className="tuning-hint">音量实时同步到大屏；拖动进度条可跳转播放位置</p>
               </div>
             )}
           </div>
@@ -552,9 +901,10 @@ export function Mobile() {
           <div className="tab-order">
             <form className="order-search-form" onSubmit={handleSearch}>
               <span className="order-search-icon" aria-hidden>
-                🔍
+                <Icon name="search" size={17} />
               </span>
               <input
+                ref={searchInputRef}
                 type="search"
                 placeholder="搜索歌曲、歌手、歌单"
                 value={keyword}
@@ -569,6 +919,7 @@ export function Mobile() {
                     setKeyword('');
                     setOrderMode('browse');
                     setResults([]);
+                    searchInputRef.current?.focus();
                   }}
                   aria-label="清除搜索"
                 >
@@ -577,55 +928,59 @@ export function Mobile() {
               )}
             </form>
 
-            <div className="source-filter">
-              <span className="source-filter-label">搜索源</span>
+            <div className="source-row">
+              <span className="source-row-label">{orderMode === 'search' ? '搜索源' : '浏览'}</span>
               <div className="source-filter-chips">
-                {(['local', 'bilibili', 'netease', 'qq'] as const).map((source) => (
-                  <button
-                    key={source}
-                    type="button"
-                    className={`source-chip source-chip-${source} ${searchSources.includes(source) ? 'active' : ''}`}
-                    onClick={() => toggleSearchSource(source)}
-                  >
-                    {SOURCE_LABEL[source]}
-                  </button>
-                ))}
+                {(['local', 'bilibili', 'netease', 'qq'] as const).map((source) => {
+                  const active =
+                    orderMode === 'search' ? searchSources.includes(source) : browseSource === source;
+                  return (
+                    <button
+                      key={source}
+                      type="button"
+                      className={`source-chip source-chip-${source} ${active ? 'active' : ''}`}
+                      onClick={() => handleSourceChip(source)}
+                      aria-pressed={active}
+                    >
+                      {SOURCE_LABEL[source]}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {orderMode === 'browse' && !orderPanel && (
               <>
-                <div className="browse-source-row">
-                  <span className="browse-source-label">曲库</span>
-                  <div className="source-filter-chips">
-                    {(['local', 'netease', 'qq'] as const).map((source) => (
-                      <button
-                        key={source}
-                        type="button"
-                        className={`source-chip source-chip-${source} ${browseSource === source ? 'active' : ''}`}
-                        onClick={() => switchBrowseSource(source)}
-                      >
-                        {SOURCE_LABEL[source]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 {browseSource === 'local' ? (
                   <p className="local-browse-hint">本地曲库 · 直接点歌播放视频</p>
+                ) : browseSource === 'bilibili' ? (
+                  <>
+                    <div className="order-categories">
+                      <button
+                        type="button"
+                        className="order-category"
+                        onClick={openFavorites}
+                        disabled={favoritesLoading}
+                      >
+                        <span className="order-category-icon icon-favorite"><Icon name="favorite" size={22} /></span>
+                        <span>收藏夹</span>
+                      </button>
+                    </div>
+                    <p className="local-browse-hint">登录 B 站后可查看自己的收藏夹</p>
+                  </>
                 ) : (
                   <>
                     <div className="order-categories">
                       <button type="button" className="order-category" onClick={() => setOrderPanel({ kind: 'charts' })}>
-                        <span className="order-category-icon icon-chart">👑</span>
+                        <span className="order-category-icon icon-chart"><Icon name="chart" size={22} /></span>
                         <span>排行榜</span>
                       </button>
                       <button type="button" className="order-category" onClick={openArtists}>
-                        <span className="order-category-icon icon-artist">🎤</span>
+                        <span className="order-category-icon icon-artist"><Icon name="artist" size={22} /></span>
                         <span>歌手</span>
                       </button>
                       <button type="button" className="order-category" onClick={openPlaylists} disabled={playlistsLoading}>
-                        <span className="order-category-icon icon-playlist">📋</span>
+                        <span className="order-category-icon icon-playlist"><Icon name="playlist" size={22} /></span>
                         <span>歌单</span>
                       </button>
                     </div>
@@ -659,10 +1014,46 @@ export function Mobile() {
                   {orderPanel.kind === 'charts' && '全部榜单'}
                   {orderPanel.kind === 'artists' && '歌手列表'}
                   {orderPanel.kind === 'playlists' && '歌单'}
+                  {orderPanel.kind === 'favorites' && 'B站收藏夹'}
                   {orderPanel.kind === 'artist' && orderPanel.artist.name}
                   {orderPanel.kind === 'playlist' && orderPanel.playlist.name}
+                  {orderPanel.kind === 'favorite' && orderPanel.favorite.title}
                 </span>
               </div>
+            )}
+
+            {orderPanel?.kind === 'favorites' && (
+              <>
+                {orderPanel.needLogin && (
+                  <p className="playlist-login-hint">
+                    登录 B 站后可查看自己的收藏夹。
+                    <Link to="/settings">去登录</Link>
+                  </p>
+                )}
+                {favoritesLoading && <p className="list-hint">加载中…</p>}
+                {!favoritesLoading && !orderPanel.needLogin && biliFavorites.length === 0 && (
+                  <p className="list-hint">暂无收藏夹</p>
+                )}
+                {!favoritesLoading && (
+                  <ul className="playlist-grid">
+                    {biliFavorites.map((f) => (
+                      <li key={f.id}>
+                        <button type="button" className="playlist-card" onClick={() => selectFavorite(f)}>
+                          {f.cover ? (
+                            <img src={f.cover} alt="" className="playlist-cover" loading="lazy" />
+                          ) : (
+                            <span className="playlist-cover playlist-cover-placeholder"><Icon name="favorite" size={30} /></span>
+                          )}
+                          <span className="playlist-name">{f.title}</span>
+                          {f.mediaCount != null && (
+                            <span className="playlist-count">{f.mediaCount} 个视频</span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
 
             {orderPanel?.kind === 'charts' && (
@@ -673,7 +1064,7 @@ export function Mobile() {
                       {c.cover ? (
                         <img src={c.cover} alt="" className="chart-card-cover" loading="lazy" />
                       ) : (
-                        <span className="chart-card-cover chart-card-placeholder">♪</span>
+                        <span className="chart-card-cover chart-card-placeholder"><Icon name="chart" size={30} /></span>
                       )}
                       <span className="chart-card-name">{c.name}</span>
                     </button>
@@ -692,7 +1083,7 @@ export function Mobile() {
                       {a.cover ? (
                         <img src={a.cover} alt="" className="artist-avatar" loading="lazy" />
                       ) : (
-                        <span className="artist-avatar artist-avatar-placeholder">🎵</span>
+                        <span className="artist-avatar artist-avatar-placeholder"><Icon name="artist" size={26} /></span>
                       )}
                       <span className="artist-name">{a.name}</span>
                     </button>
@@ -749,7 +1140,7 @@ export function Mobile() {
                               {p.cover ? (
                                 <img src={p.cover} alt="" className="playlist-cover" loading="lazy" />
                               ) : (
-                                <span className="playlist-cover playlist-cover-placeholder">📀</span>
+                                <span className="playlist-cover playlist-cover-placeholder"><Icon name="playlist" size={30} /></span>
                               )}
                               <span className="playlist-name">{p.name}</span>
                               {p.trackCount != null && (
@@ -775,7 +1166,7 @@ export function Mobile() {
                               {p.cover ? (
                                 <img src={p.cover} alt="" className="playlist-cover" loading="lazy" />
                               ) : (
-                                <span className="playlist-cover playlist-cover-placeholder">📀</span>
+                                <span className="playlist-cover playlist-cover-placeholder"><Icon name="playlist" size={30} /></span>
                               )}
                               <span className="playlist-name">{p.name}</span>
                               {p.trackCount != null && (
@@ -794,9 +1185,10 @@ export function Mobile() {
             {(!orderPanel ||
               orderPanel.kind === 'artist' ||
               orderPanel.kind === 'playlist' ||
+              orderPanel.kind === 'favorite' ||
               orderMode === 'search') && (
               <ul className="track-list">
-                {orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist' ? (
+                {isTrackPanel ? (
                   <>
                     {panelLoading && <li className="list-hint">加载中…</li>}
                     {!panelLoading && panelTracks.length === 0 && <li className="list-hint">暂无歌曲</li>}
@@ -836,27 +1228,144 @@ export function Mobile() {
 
         {tab === 'queue' && (
           <div className="tab-queue">
+            <button
+              type="button"
+              className="queue-skip-btn"
+              disabled={!room.current && room.queue.length === 0}
+              onClick={() => handleAction(playNext, '切歌失败')}
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+                <path d="M5 5v14l11-7z" />
+                <path d="M18 5v14h2V5h-2z" />
+              </svg>
+              <span>切歌{nextSong ? `：${nextSong.title}` : ''}</span>
+            </button>
+            <div className="queue-head">
+              <span>已点 {allQueue.length} 首</span>
+              {allQueue.length > 1 && <span className="queue-swipe-hint">左滑歌曲可快速删除</span>}
+            </div>
             <ul className="queue-list">
               {allQueue.length === 0 && <li className="list-hint">还没有已点歌曲</li>}
-              {allQueue.map((item) => (
-                <li key={item.id} className={`queue-item ${item._playing ? 'playing' : ''}`}>
-                  <div className="queue-item-info">
-                    <span className="queue-item-title">
-                      {item._playing && <em className="now-badge">演唱中</em>}
-                      {item.title}
+              {allQueue.map((item, idx) => (
+                <li key={item.id}>
+                  {(() => {
+                    const row = (
+                      <div className={`queue-item ${item._playing ? 'playing' : ''}`}>
+                        <div className="queue-item-info">
+                          <span className="queue-item-title">
+                            {item._playing && <em className="now-badge">演唱中</em>}
+                            {!item._playing && idx === 1 && <em className="next-badge">下一首</em>}
+                            {item.title}
+                          </span>
+                          <span className="queue-item-artist">{item.artist}</span>
+                        </div>
+                        {!item._playing && (
+                          <div className="queue-actions">
+                            <button
+                              type="button"
+                              className="btn-pin"
+                              disabled={idx === 1}
+                              title="顶为下一首"
+                              onClick={() => handleAction(() => pinItem(item.id), '置顶失败')}
+                            >
+                              插播
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-del"
+                              onClick={() => handleAction(() => removeItem(item.id), '删除失败')}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                    return item._playing ? (
+                      row
+                    ) : (
+                      <SwipeRow
+                        onDelete={() => handleAction(() => removeItem(item.id), '删除失败')}
+                      >
+                        {row}
+                      </SwipeRow>
+                    );
+                  })()}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {tab === 'history' && (
+          <div className="tab-history">
+            <div className="history-toolbar">
+              <div className="history-sort-row">
+                <button
+                  type="button"
+                  className={`history-sort-chip ${historySort === 'played' ? 'active' : ''}`}
+                  onClick={() => setHistorySort('played')}
+                >
+                  最近播放
+                </button>
+                <button
+                  type="button"
+                  className={`history-sort-chip ${historySort === 'frequent' ? 'active' : ''}`}
+                  onClick={() => setHistorySort('frequent')}
+                >
+                  常点歌曲
+                </button>
+              </div>
+              {history.length > 0 && (
+                <button type="button" className="history-clear" onClick={clearHistory}>
+                  清空
+                </button>
+              )}
+            </div>
+            <p className="history-note">
+              {historySort === 'frequent'
+                ? '按点歌次数排序，越常点越靠前'
+                : '按最近播放时间排序'}
+            </p>
+            <ul className="history-list">
+              {historyLoading && <li className="list-hint">加载中…</li>}
+              {!historyLoading && history.length === 0 && (
+                <li className="history-empty">
+                  <span className="history-empty-icon">
+                    <Icon name="history" size={34} />
+                  </span>
+                  <span>{historySort === 'frequent' ? '还没有常点的歌曲' : '还没有播放历史'}</span>
+                  <small>点过的歌会留在这里，方便下次再点</small>
+                </li>
+              )}
+              {!historyLoading &&
+                history.map((item) => (
+                <li key={item.historyKey} className="track-item">
+                  <div className="track-info">
+                    <span className="track-title">{item.title}</span>
+                    <span className="track-artist">{item.artist}</span>
+                    <span className="track-meta">
+                      {historySort === 'frequent'
+                        ? [
+                            item.orderCount > 0 ? `点过 ${item.orderCount} 次` : '',
+                            item.playCount > 0 ? `唱过 ${item.playCount} 次` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : relativeTime(item.lastPlayedAt)}
                     </span>
-                    <span className="queue-item-artist">{item.artist}</span>
                   </div>
-                  {!item._playing && (
-                    <div className="queue-actions">
-                      <button type="button" className="btn-pin" onClick={() => pinItem(item.id)}>
-                        置顶
-                      </button>
-                      <button type="button" className="btn-del" onClick={() => removeItem(item.id)}>
-                        删除
-                      </button>
-                    </div>
-                  )}
+                  <span className={`source-tag source-${item.source}`}>
+                    {SOURCE_LABEL[item.source] ?? item.source}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-add"
+                    disabled={addingUid !== null}
+                    onClick={() => handleAdd(item)}
+                  >
+                    {addingUid === item.uid ? '点歌中…' : '点歌'}
+                  </button>
                 </li>
               ))}
             </ul>
@@ -866,17 +1375,21 @@ export function Mobile() {
 
       <nav className="mobile-nav">
         <button type="button" className={tab === 'order' ? 'active' : ''} onClick={() => setTab('order')}>
-          <span className="nav-icon">🎤</span>
+          <span className="nav-icon"><Icon name="mic" size={22} /></span>
           <span>点歌</span>
         </button>
         <button type="button" className={tab === 'remote' ? 'active' : ''} onClick={() => setTab('remote')}>
-          <span className="nav-icon nav-icon-remote">ⓘ</span>
+          <span className="nav-icon"><Icon name="remote" size={22} /></span>
           <span>遥控</span>
         </button>
         <button type="button" className={tab === 'queue' ? 'active' : ''} onClick={() => setTab('queue')}>
-          <span className="nav-icon">📋</span>
+          <span className="nav-icon"><Icon name="queue" size={22} /></span>
           <span>已点</span>
           {allQueue.length > 0 && <em className="nav-badge">{allQueue.length}</em>}
+        </button>
+        <button type="button" className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
+          <span className="nav-icon"><Icon name="history" size={22} /></span>
+          <span>历史</span>
         </button>
       </nav>
 
