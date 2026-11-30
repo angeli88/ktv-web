@@ -1,19 +1,28 @@
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_ROOT = path.join(__dirname, 'data/cache');
 const META_DIR = path.join(CACHE_ROOT, 'meta');
 const AUDIO_DIR = path.join(CACHE_ROOT, 'audio');
+const VIDEO_DIR = path.join(CACHE_ROOT, 'video');
 const TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 120000;
+const BILI_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** @type {Map<string, Promise<void>>} */
 const pendingCaches = new Map();
+/** @type {Map<string, object>} */
+const pendingDetails = new Map();
 
-for (const dir of [META_DIR, AUDIO_DIR]) {
+for (const dir of [META_DIR, AUDIO_DIR, VIDEO_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  for (const file of fs.readdirSync(dir)) {
+    if (file.endsWith('.part')) fs.rmSync(path.join(dir, file), { force: true });
+  }
 }
 
 export function trackCacheKey(source, songId) {
@@ -38,8 +47,24 @@ export function getCachedDetails(source, songId) {
       removeCache(key);
       return null;
     }
-    const audioPath = path.join(AUDIO_DIR, meta.audioFile);
-    if (!fs.existsSync(audioPath)) {
+    const audioExists = meta.audioFile && fs.existsSync(path.join(AUDIO_DIR, meta.audioFile));
+    const videoExists = meta.videoFile && fs.existsSync(path.join(VIDEO_DIR, meta.videoFile));
+    if (source === 'bilibili' || meta.mediaType === 'video') {
+      if (!videoExists) {
+        removeCache(key);
+        return null;
+      }
+      return {
+        key,
+        lrc: meta.lrc ?? null,
+        audioUrl: audioExists ? `/api/music/cache/${key}` : `/api/music/cache/video/${key}`,
+        videoUrl: `/api/music/cache/video/${key}`,
+        mediaType: 'video',
+        fromCache: true,
+        qualityRank: meta.qualityRank ?? 0,
+      };
+    }
+    if (!audioExists) {
       removeCache(key);
       return null;
     }
@@ -68,6 +93,19 @@ export function getCachedAudioPath(key) {
   }
 }
 
+export function getCachedVideoPath(key) {
+  const mf = metaFile(key);
+  if (!fs.existsSync(mf)) return null;
+  try {
+    const meta = JSON.parse(fs.readFileSync(mf, 'utf8'));
+    if (!isFresh(meta.cachedAt)) return null;
+    const videoPath = meta.videoFile ? path.join(VIDEO_DIR, meta.videoFile) : null;
+    return videoPath && fs.existsSync(videoPath) ? videoPath : null;
+  } catch {
+    return null;
+  }
+}
+
 function extFromContentType(type, url = '') {
   const t = (type || '').toLowerCase();
   const u = (url || '').toLowerCase();
@@ -91,30 +129,40 @@ export function getCacheQualityRank(source, songId) {
   }
 }
 
-function streamReferer(url) {
+function streamReferer(url, source = '') {
   const u = (url || '').toLowerCase();
+  if (source === 'bilibili' || /bili|hdslb|upgcxcode/.test(u)) return 'https://www.bilibili.com/';
   if (u.includes('qq')) return 'https://y.qq.com/';
   if (u.includes('kuwo')) return 'http://www.kuwo.cn/';
   if (u.includes('kugou')) return 'http://www.kugou.com/';
   return 'https://music.163.com/';
 }
 
-async function downloadAudio(url, key) {
-  const referer = streamReferer(url);
+async function downloadMedia(url, key, { source, kind = 'audio' } = {}) {
+  const timeoutMs = source === 'bilibili' ? BILI_DOWNLOAD_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS;
   const res = await fetch(url, {
     headers: {
-      Referer: referer,
+      Referer: streamReferer(url, source),
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
     },
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`download HTTP ${res.status}`);
-  const ext = extFromContentType(res.headers.get('content-type'), url);
-  const fileName = `${key}.${ext}`;
-  const finalPath = path.join(AUDIO_DIR, fileName);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 1024) throw new Error('download too small');
-  fs.writeFileSync(finalPath, buf);
+  if (!res.body) throw new Error('download body missing');
+
+  const ext = kind === 'video' ? 'mp4' : extFromContentType(res.headers.get('content-type'), url);
+  const fileName = kind === 'video' ? `${key}-video.${ext}` : `${key}.${ext}`;
+  const finalPath = path.join(kind === 'video' ? VIDEO_DIR : AUDIO_DIR, fileName);
+  const tempPath = `${finalPath}.part`;
+  try {
+    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tempPath));
+    const size = fs.statSync(tempPath).size;
+    if (size < 1024) throw new Error('download too small');
+    fs.renameSync(tempPath, finalPath);
+  } catch (e) {
+    fs.rmSync(tempPath, { force: true });
+    throw e;
+  }
   return { path: finalPath, fileName };
 }
 
@@ -123,8 +171,8 @@ export function removeCache(key) {
   if (fs.existsSync(mf)) {
     try {
       const meta = JSON.parse(fs.readFileSync(mf, 'utf8'));
-      const ap = path.join(AUDIO_DIR, meta.audioFile);
-      if (fs.existsSync(ap)) fs.unlinkSync(ap);
+      if (meta.audioFile) fs.rmSync(path.join(AUDIO_DIR, meta.audioFile), { force: true });
+      if (meta.videoFile) fs.rmSync(path.join(VIDEO_DIR, meta.videoFile), { force: true });
     } catch {
       /* ignore */
     }
@@ -132,7 +180,52 @@ export function removeCache(key) {
   }
 }
 
+async function writeBilibiliCache(source, songId, details) {
+  if (!details?.videoUrl || details.videoUrl.startsWith('/api/music/cache/')) return;
+  const key = trackCacheKey(source, songId);
+  if (getCachedDetails(source, songId)) return;
+
+  const separateAudio = Boolean(details.audioUrl && details.audioUrl !== details.videoUrl);
+  const jobs = [
+    { kind: 'video', promise: downloadMedia(details.videoUrl, key, { source, kind: 'video' }) },
+  ];
+  if (separateAudio) {
+    jobs.push({
+      kind: 'audio',
+      promise: downloadMedia(details.audioUrl, key, { source, kind: 'audio' }),
+    });
+  }
+
+  const results = await Promise.allSettled(jobs.map((job) => job.promise));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) {
+    for (const result of results) {
+      if (result.status === 'fulfilled') fs.rmSync(result.value.path, { force: true });
+    }
+    throw failed.reason;
+  }
+
+  const videoFile = results[0].value.fileName;
+  const audioFile = separateAudio ? results[1].value.fileName : null;
+  const meta = {
+    cachedAt: Date.now(),
+    lrc: details.lrc ?? null,
+    audioFile,
+    videoFile,
+    mediaType: 'video',
+    qualityRank: 0,
+    qualityLevel: 'bilibili',
+    source,
+    songId: String(songId),
+    title: details.title || '',
+    artist: details.artist || '',
+  };
+  fs.writeFileSync(metaFile(key), JSON.stringify(meta, null, 2));
+  console.log(`[cache] 已缓存 ${source}/${songId} 视频${separateAudio ? ' + 音轨' : ''}`);
+}
+
 async function writeCache(source, songId, details, resolveBestUrl) {
+  if (source === 'bilibili') return writeBilibiliCache(source, songId, details);
   if (!details?.audioUrl || details.audioUrl.startsWith('/api/music/cache/')) return;
   const key = trackCacheKey(source, songId);
 
@@ -154,7 +247,7 @@ async function writeCache(source, songId, details, resolveBestUrl) {
     }
   }
 
-  const { fileName } = await downloadAudio(audioUrl, key);
+  const { fileName } = await downloadMedia(audioUrl, key, { source, kind: 'audio' });
   const meta = {
     cachedAt: Date.now(),
     lrc: details.lrc ?? null,
@@ -177,16 +270,22 @@ export function cacheTrackDetails(source, songId, details, resolveBestUrl) {
   const pending = pendingCaches.get(key);
   if (pending) return pending;
 
+  pendingDetails.set(key, details);
   const job = writeCache(source, songId, details, resolveBestUrl)
     .catch((e) => {
       console.warn(`[cache] ${source}/${songId} 缓存失败:`, e.message);
     })
     .finally(() => {
       pendingCaches.delete(key);
+      pendingDetails.delete(key);
     });
 
   pendingCaches.set(key, job);
   return job;
+}
+
+export function getPendingDetails(source, songId) {
+  return pendingDetails.get(trackCacheKey(source, songId)) || null;
 }
 
 /** 等待进行中的缓存任务（用于去重请求） */

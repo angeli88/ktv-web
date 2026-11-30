@@ -8,7 +8,7 @@ const initial: RoomState = {
   currentTime: 0,
   duration: 0,
   originalVocal: true,
-  volume: 1,
+  volume: 0.06,
 };
 
 function wsUrl() {

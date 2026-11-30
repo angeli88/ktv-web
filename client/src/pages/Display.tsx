@@ -8,27 +8,40 @@ import type { PlayableTrack, QueueItem } from '../types';
 import './Display.css';
 
 const MAX_RETRIES = 6;
+const PREWARM_LEAD_SEC = 30;
+const PREWARM_PLAY_MS = 8000;
+const PREWARM_DETAILS_TTL_MS = 2 * 60 * 1000;
+const DEFAULT_VOLUME = 0.06;
 
 const VOLUME_STORAGE_KEY = 'ktv-display-volume-v3';
 const MUTED_STORAGE_KEY = 'ktv-display-muted-v3';
+const VOLUME_DEFAULT_VERSION_KEY = `${VOLUME_STORAGE_KEY}:default-6`;
 
 function clampVolume(v: number) {
-  if (!Number.isFinite(v)) return 1;
+  if (!Number.isFinite(v)) return DEFAULT_VOLUME;
   return Math.min(1, Math.max(0, v));
 }
 
 function readStoredVolume() {
   try {
     const stored = localStorage.getItem(VOLUME_STORAGE_KEY);
-    if (stored !== null) {
-      const raw = Number(stored);
-      if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
+    const hasDefaultMigration = localStorage.getItem(VOLUME_DEFAULT_VERSION_KEY) === '1';
+    const raw = stored !== null ? Number(stored) : NaN;
+    const valid = Number.isFinite(raw) && raw >= 0 && raw <= 1;
+    if (!hasDefaultMigration) {
+      const legacyDefault = !valid || raw === 1 || Math.abs(raw - 0.3) < 0.001;
+      localStorage.setItem(VOLUME_DEFAULT_VERSION_KEY, '1');
+      if (legacyDefault) {
+        localStorage.setItem(VOLUME_STORAGE_KEY, String(DEFAULT_VOLUME));
+        return DEFAULT_VOLUME;
+      }
     }
+    if (valid) return raw;
   } catch {
     // ignore
   }
-  // 浏览器默认 1=系统满音量，听感通常偏大；起步给更温和的值，用户可再调
-  return 0.3;
+  // 浏览器 1=系统满音量；默认从 6% 起，用户可再调
+  return DEFAULT_VOLUME;
 }
 
 function readStoredMuted() {
@@ -53,6 +66,8 @@ export function Display() {
   const { room, playNext, replay, togglePlay, seek, seekFlagRef, updatePlayerState, setVolume } = useRoom();
   const audioRef = useRef<HTMLAudioElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const prewarmVideoRef = useRef<HTMLVideoElement>(null);
+  const prewarmAudioRef = useRef<HTMLAudioElement>(null);
   const [playable, setPlayable] = useState<PlayableTrack | null>(null);
   const [loading, setLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -79,6 +94,10 @@ export function Display() {
   const mediaVolumeRef = useRef(readStoredVolume());
   const mediaMutedRef = useRef(readStoredMuted());
   const loadGenRef = useRef(0);
+  const prewarmDetailsRef = useRef<{ id: string; details: PlayableTrack; at: number } | null>(null);
+  const prewarmTargetIdRef = useRef<string | null>(null);
+  const prewarmGenRef = useRef(0);
+  const prewarmPlayTimerRef = useRef(0);
   roomPlayingRef.current = room.playing;
   roomCurrentRef.current = room.current;
   playableRef.current = playable;
@@ -238,6 +257,31 @@ export function Display() {
     [stopMediaElement],
   );
 
+  const stopPrewarmMedia = useCallback(() => {
+    window.clearTimeout(prewarmPlayTimerRef.current);
+    for (const el of [prewarmVideoRef.current, prewarmAudioRef.current]) {
+      if (!el) continue;
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const clearPrewarm = useCallback(() => {
+    prewarmGenRef.current += 1;
+    prewarmTargetIdRef.current = null;
+    prewarmDetailsRef.current = null;
+    stopPrewarmMedia();
+  }, [stopPrewarmMedia]);
+
   const loadTrack = useCallback(async (item: QueueItem | null, attempt = 0) => {
     const gen = loadGenRef.current;
     const isStale = () => loadGenRef.current !== gen;
@@ -255,7 +299,15 @@ export function Display() {
     setLoading(true);
     if (attempt === 0) setLoadError('');
     try {
-      const details = await fetchTrackDetails(item);
+      const prewarmed = prewarmDetailsRef.current;
+      const canUsePrewarmed = Boolean(
+        prewarmed &&
+        prewarmed.id === item.id &&
+        Date.now() - prewarmed.at <= PREWARM_DETAILS_TTL_MS,
+      );
+      if (prewarmed && prewarmed.id === item.id && !canUsePrewarmed) clearPrewarm();
+      const details = canUsePrewarmed ? prewarmed!.details : await fetchTrackDetails(item);
+      if (canUsePrewarmed) clearPrewarm();
       if (isStale()) return;
       if (!details.audioUrl && !details.videoUrl) throw new Error('未获取到播放链接');
       setPlayable(details);
@@ -280,9 +332,70 @@ export function Display() {
       setLoading(false);
       loadingTrackIdRef.current = null;
     }
-  }, [stopAllMedia]);
+  }, [clearPrewarm, stopAllMedia]);
 
   const currentId = room.current?.id ?? null;
+  const nextQueuedId = room.queue[0]?.id ?? null;
+
+  useEffect(() => {
+    if (!currentId || !room.playing || !room.queue[0] || room.queue[0].source !== 'bilibili') return;
+    if (!duration || room.currentTime <= 0) return;
+    const remaining = duration - room.currentTime;
+    if (remaining <= 0 || remaining > PREWARM_LEAD_SEC) return;
+
+    const next = room.queue[0];
+    if (prewarmTargetIdRef.current === next.id) return;
+
+    if (prewarmTargetIdRef.current) {
+      prewarmDetailsRef.current = null;
+      stopPrewarmMedia();
+    }
+    const gen = ++prewarmGenRef.current;
+    prewarmTargetIdRef.current = next.id;
+
+    void fetchTrackDetails(next)
+      .then((details) => {
+        if (gen !== prewarmGenRef.current) return;
+        if (roomCurrentRef.current?.id === next.id) return;
+        prewarmDetailsRef.current = { id: next.id, details, at: Date.now() };
+
+        const preVideo = prewarmVideoRef.current;
+        const preAudio = prewarmAudioRef.current;
+        if (preVideo && details.videoUrl) {
+          preVideo.muted = true;
+          preVideo.src = details.videoUrl;
+          preVideo.load();
+          void preVideo.play().catch(() => {});
+        }
+        if (preAudio && details.audioUrl && details.audioUrl !== details.videoUrl) {
+          preAudio.muted = true;
+          preAudio.src = details.audioUrl;
+          preAudio.load();
+          void preAudio.play().catch(() => {});
+        }
+        window.clearTimeout(prewarmPlayTimerRef.current);
+        prewarmPlayTimerRef.current = window.setTimeout(() => {
+          try {
+            preVideo?.pause();
+            preAudio?.pause();
+          } catch {
+            // ignore
+          }
+        }, PREWARM_PLAY_MS);
+      })
+      .catch((e) => {
+        if (gen !== prewarmGenRef.current) return;
+        console.warn('[display] prewarm next track failed:', e);
+      });
+  }, [currentId, duration, nextQueuedId, room.currentTime, room.playing, room.queue, stopPrewarmMedia]);
+
+  useEffect(() => {
+    const target = prewarmTargetIdRef.current;
+    if (!target || target === nextQueuedId || target === currentId) return;
+    clearPrewarm();
+  }, [clearPrewarm, currentId, nextQueuedId]);
+
+  useEffect(() => () => stopPrewarmMedia(), [stopPrewarmMedia]);
 
   useEffect(() => {
     const id = currentId;
@@ -828,6 +941,22 @@ export function Display() {
         onTimeUpdate={useVideo ? handleTimeUpdate : undefined}
         onLoadedMetadata={useVideo ? handleLoadedMetadata : undefined}
         onEnded={useVideo ? handleEnded : undefined}
+      />
+
+      <video
+        ref={prewarmVideoRef}
+        className="audio-hidden"
+        preload="auto"
+        playsInline
+        muted
+        aria-hidden
+      />
+      <audio
+        ref={prewarmAudioRef}
+        className="audio-hidden"
+        preload="auto"
+        muted
+        aria-hidden
       />
 
       {room.current && (loading || buffering) && !needsUnlock && (

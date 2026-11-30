@@ -245,7 +245,7 @@ export function Mobile() {
   const [localSeek, setLocalSeek] = useState(0);
   const [volDragging, setVolDragging] = useState(false);
   const [localVol, setLocalVol] = useState(() =>
-    Number.isFinite(room.volume) ? room.volume : 1,
+    Number.isFinite(room.volume) ? room.volume : 0.06,
   );
   const [addingUid, setAddingUid] = useState<string | null>(null);
   const toastTimerRef = useRef(0);

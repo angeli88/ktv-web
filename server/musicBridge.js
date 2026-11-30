@@ -21,6 +21,7 @@ import { fetchQQThroughGate } from './qqRequestGate.js';
 import {
   cacheTrackDetails,
   getCachedDetails,
+  getPendingDetails,
   isCachePending,
   waitForPendingCache,
 } from './mediaCache.js';
@@ -545,6 +546,10 @@ function detailsKey(source, songId) {
   return `${source}:${songId}`;
 }
 
+function supportsDetailsCache(track) {
+  return track?.source === 'netease' || track?.source === 'qq' || track?.source === 'bilibili';
+}
+
 async function resolveBestAudioUrl(track, songId) {
   if (track.source === 'qq') {
     const mid = track.qqId || track.songMid || songId;
@@ -563,13 +568,21 @@ async function resolveBestAudioUrl(track, songId) {
 
 async function fetchTrackDetailsInner(track) {
   const songId = trackSongId(track);
-  if (songId) {
+  const useDetailsCache = Boolean(songId && supportsDetailsCache(track));
+  if (useDetailsCache) {
     const cached = getCachedDetails(track.source, songId);
     if (cached) {
       console.log(`[cache] 命中 ${track.source}/${songId}`);
       return { ...track, ...cached, detailsLoaded: true };
     }
     if (isCachePending(track.source, songId)) {
+      if (track.source === 'bilibili') {
+        const pending = getPendingDetails(track.source, songId);
+        if (pending) {
+          console.log(`[cache] 下载中，先播在线流 ${track.source}/${songId}`);
+          return { ...track, ...pending, detailsLoaded: true };
+        }
+      }
       const waited = await waitForPendingCache(track.source, songId);
       if (waited) {
         console.log(`[cache] 等待后命中 ${track.source}/${songId}`);
@@ -597,10 +610,9 @@ async function fetchTrackDetailsInner(track) {
   }
 
   if (
-    songId &&
-    track.source !== 'local' &&
-    details?.audioUrl &&
-    !details.audioUrl.startsWith('/api/music/cache/')
+    useDetailsCache &&
+    (details?.audioUrl || details?.videoUrl) &&
+    !String(details.audioUrl || details.videoUrl).startsWith('/api/music/cache/')
   ) {
     cacheTrackDetails(track.source, songId, details, () => resolveBestAudioUrl(track, songId));
   }
@@ -625,7 +637,7 @@ export async function fetchTrackDetails(track) {
 /** 点歌后后台预取链接并写入缓存，不阻塞接口响应 */
 export function prefetchTrackCache(track) {
   const songId = trackSongId(track);
-  if (!songId || !track?.source) return;
+  if (!songId || !supportsDetailsCache(track)) return;
   if (getCachedDetails(track.source, songId)) return;
   if (isCachePending(track.source, songId)) return;
 

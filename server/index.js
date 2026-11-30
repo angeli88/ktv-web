@@ -40,7 +40,7 @@ import {
   runCredentialMaintenance,
   startCredentialMaintenance,
 } from './credentialRefresh.js';
-import { getCachedAudioPath } from './mediaCache.js';
+import { getCachedAudioPath, getCachedVideoPath } from './mediaCache.js';
 import { startDiscoveryCacheWarmup } from './discoveryPrefetch.js';
 import { clearHistory, listHistory, recordOrdered, recordPlayed } from './historyStore.js';
 import {
@@ -60,7 +60,7 @@ const room = {
   currentTime: 0,
   duration: 0,
   originalVocal: true,
-  volume: 1,
+  volume: 0.06,
   history: [],
 };
 
@@ -422,6 +422,14 @@ app.get('/api/music/cache/:key', (req, res) => {
   res.sendFile(file);
 });
 
+app.get('/api/music/cache/video/:key', (req, res) => {
+  const file = getCachedVideoPath(req.params.key);
+  if (!file) return res.status(404).json({ error: 'cache miss' });
+  res.set('Accept-Ranges', 'bytes');
+  res.set('Cache-Control', 'private, max-age=600');
+  res.sendFile(file);
+});
+
 app.get('/api/music/proxy', async (req, res) => {
   const url = String(req.query.url || '');
   if (!isAllowedStreamUrl(url)) {
@@ -450,6 +458,7 @@ app.get('/api/music/proxy', async (req, res) => {
     const range = upstream.headers.get('content-range');
     if (range) res.set('Content-Range', range);
     res.set('Accept-Ranges', 'bytes');
+    if (/bili/i.test(url)) res.set('Cache-Control', 'private, max-age=600');
     if (!upstream.body) return res.end();
     const stream = Readable.fromWeb(upstream.body);
     const cleanup = () => {

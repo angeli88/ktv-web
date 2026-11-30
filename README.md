@@ -156,7 +156,7 @@ npm run services:sync:docker
 
 | 路径 | 内容 |
 |------|------|
-| `server/data/` | KTV 登录凭证、发现页缓存、音频缓存 |
+| `server/data/` | KTV 登录凭证、发现页缓存、音视频缓存 |
 | `services/QQMusicApi/web/data/` | QQ 音乐 API 登录态 |
 
 ### 本地进程部署（不用 Docker）
