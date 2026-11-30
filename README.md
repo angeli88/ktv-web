@@ -16,8 +16,10 @@
 ```text
 视频链接 → 下载并合并音视频 → 准备歌词（手工 / 网易云 / QQ / LRCLIB）
         → 分离主唱与伴奏 → Qwen3-ForcedAligner 逐字时间戳
-        → ASS 逐字扫亮字幕 + 伴奏 → MP4
+        → ASS 逐字扫亮字幕 + 原始音轨 → MP4
 ```
+
+人声分离主要用于获得干净的主唱轨做 Qwen 对齐；成片默认封装原始音轨（保留原唱）。需要纯伴奏版时设置 `KTV_RENDER_AUDIO=accompaniment`。
 
 ### 环境准备
 
@@ -70,11 +72,13 @@ npm run dev:client
 | `KTV_MIN_LYRIC_COVERAGE` | `0.45` | 歌词与对齐 token 的最低匹配度 |
 | `KTV_MAX_DURATION` | `900` | 单条视频最长秒数 |
 | `KTV_CONCURRENCY` | `1` | 同时制作的视频数（模型很吃内存） |
+| `KTV_RENDER_AUDIO` | `original` | 成片音轨：`original` 保留原唱，`accompaniment` 输出纯伴奏 |
 | `KTV_DATA_DIR` | `server/data/ktv-jobs` | 任务、日志与成片目录 |
 | `KTV_FONT_NAME` | `PingFang SC` | ASS 字幕字体，Linux 可换成 `Noto Sans CJK SC` |
 | `KTV_FONT_FILE` | 自动按字体名查找 | 自定义字体文件；需与 `KTV_FONT_NAME` 的内部家族名一致 |
 | `KTV_FONT_INDEX` | `0` | TTC 字体集合中的字体索引 |
 | `KTV_LYRIC_SUNG_COLOR` | `#0038FF` | 已唱字心颜色，可改为 `#0055FF` |
+| `KTV_SWEEP_MIN_MS` | `80` | 单字扫色最短过渡毫秒数；调大可让扫色更慢更圆滑 |
 | `KTV_LYRIC_SOURCES` | `netease,qq,lrclib` | 自动歌词源顺序，支持 `ncm` / `qqmusic` 别名 |
 | `KTV_NCM_API_URL` | `http://127.0.0.1:3000` | 网易云 API 地址 |
 | `KTV_QQ_API_URL` | `http://127.0.0.1:8080` | QQ 音乐 API 地址 |
@@ -85,7 +89,7 @@ npm run dev:client
 
 自动歌词顺序是「手工歌词 → 网易云音乐 → QQ 音乐 → LRCLIB」。网易云和 QQ 需要先启动对应服务；QQ 搜索会优先复用主服务的请求队列和登录 Cookie，避免上游 429。QQ 歌词如果是 QRC 加密格式，会先解密再解析；最终逐字时间仍由 Qwen 生成。两个音乐源都失败时会回退 LRCLIB，仍然失败才要求手工粘贴。
 
-字幕采用台湾 KTV 双行交错布局：当前唱句在左上，下一句在右下；未唱为白字黑边，已唱为蓝字白边，并按逐字时间轴从左向右扫色。
+字幕采用台湾 KTV 双行轮唱布局：第 1、3、5…句在左上，第 2、4、6…句在右下。当前句在所在槽位逐字扫蓝，另一侧显示下一句白字；下一句开始演唱时，上一句的槽位立即换成再下一句的白色预览，因此任意时刻只有一句正在扫蓝，左右两侧轮流接唱。未唱为白字黑边，已唱为蓝字白边，并按逐字时间轴从左向右扫色。渲染时会把 Qwen 对齐中的异常短字时长重新分配，保证单字至少有约 80ms 的连续过渡，避免一帧跳字。
 
 ### 关于逐字精度
 

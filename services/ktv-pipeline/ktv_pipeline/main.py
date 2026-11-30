@@ -387,16 +387,23 @@ def run_job(job_path: Path) -> int:
         writer.finish("align", f"{aligner_label} · 匹配度 {cues['coverage']:.0%}")
 
         writer.begin("render", "正在渲染逐字 KTV 视频…")
+        render_audio = source_audio
+        if (os.environ.get("KTV_RENDER_AUDIO") or "original").strip().lower() in {
+            "accompaniment",
+            "instrumental",
+            "karaoke",
+        }:
+            render_audio = accompaniment
         result = render_video(
             media["source"],
-            accompaniment,
+            render_audio,
             cues,
             info,
             output / "ktv.mp4",
             ass_path=output / "karaoke.ass",
         )
         poster = create_poster(result["video"], output / "poster.jpg")
-        writer.finish("render", "逐字字幕与伴奏已封装")
+        writer.finish("render", "逐字字幕与音轨已封装")
         writer.update(
             status="completed",
             stage="done",

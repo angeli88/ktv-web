@@ -152,6 +152,63 @@ class _TextMeasurer:
         return base_width + max(0, len(text) - 1) * self.spacing
 
 
+def _min_sweep_seconds() -> float:
+    try:
+        value = float(os.environ.get("KTV_SWEEP_MIN_MS", "80"))
+    except ValueError:
+        value = 80.0
+    return min(0.4, max(0.04, value / 1000.0))
+
+
+def _smooth_units(cue: dict, units: list[dict]) -> list[dict]:
+    """Redistribute aligned character timings so the sweep never jumps in one frame."""
+    if not units:
+        return []
+    start = max(0.0, float(cue.get("start", 0.0)))
+    end = max(start + 0.04, float(cue.get("end", start + 0.04)))
+    total = end - start
+    count = len(units)
+    spans = []
+    for unit in units:
+        unit_start = max(start, float(unit.get("start", start)))
+        unit_end = max(unit_start, float(unit.get("end", unit_start)))
+        spans.append((unit_start, unit_end))
+    durations = [unit_end - unit_start for unit_start, unit_end in spans]
+    # A pause between two characters belongs to the character being held.
+    for index in range(1, count):
+        gap = spans[index][0] - spans[index - 1][1]
+        if gap > 0:
+            durations[index - 1] += gap
+    trailing = end - spans[-1][1]
+    if trailing > 0:
+        durations[-1] += trailing
+
+    raw_total = sum(durations)
+    if raw_total <= 0:
+        durations = [total / count] * count
+    else:
+        scale = total / raw_total
+        durations = [duration * scale for duration in durations]
+
+    floor = min(_min_sweep_seconds(), total / count)
+    excess = [max(0.0, duration - floor) for duration in durations]
+    excess_total = sum(excess)
+    base = total - floor * count
+    if excess_total > 0 and base > 0:
+        factor = base / excess_total
+        durations = [floor + value * factor for value in excess]
+    else:
+        durations = [total / count] * count
+
+    result = []
+    cursor = start
+    for unit, duration in zip(units, durations):
+        result.append({**unit, "start": round(cursor, 4), "end": round(cursor + duration, 4)})
+        cursor += duration
+    result[-1]["end"] = round(end, 4)
+    return result
+
+
 def _units_for_render(cue: dict) -> list[dict]:
     units = [
         unit
@@ -159,14 +216,14 @@ def _units_for_render(cue: dict) -> list[dict]:
         if isinstance(unit, dict) and str(unit.get("text") or "")
     ]
     if units:
-        return units
+        return _smooth_units(cue, units)
     text = str(cue.get("text") or "")
     if not text:
         return []
     start = float(cue.get("start", 0.0))
     end = max(start + 0.04, float(cue.get("end", start + 0.04)))
     step = max(0.001, (end - start) / len(text))
-    return [
+    fallback = [
         {
             "text": character,
             "start": start + index * step,
@@ -174,6 +231,7 @@ def _units_for_render(cue: dict) -> list[dict]:
         }
         for index, character in enumerate(text)
     ]
+    return _smooth_units(cue, fallback)
 
 
 def _active_clip_tags(
@@ -206,6 +264,12 @@ def _active_clip_tags(
     return "{" + "".join(tags) + "}"
 
 
+def _cue_singing_span(cue: dict) -> tuple[float, float]:
+    start = max(0.0, float(cue.get("start", 0.0)))
+    end = max(start + 0.2, float(cue.get("end", start + 0.2)))
+    return start, end
+
+
 def build_ass(cues: dict, info: dict, width: int, height: int) -> str:
     width = max(320, int(width))
     height = max(240, int(height))
@@ -232,15 +296,17 @@ def build_ass(cues: dict, info: dict, width: int, height: int) -> str:
 
     intro_size = max(42, int(round(height * 0.085)))
     sub_size = max(22, int(round(height * 0.034)))
-    # Taiwanese KTV layout: current line at upper-left, next line at lower-right.
+    # Taiwanese KTV layout: alternating upper-left / lower-right slots. Each line keeps
+    # its slot while it is sung; the following line previews in the opposite slot.
     next_margin_v = max(28, int(round(height * 0.091)))
     current_margin_v = max(
         int(round(height * 0.217)),
         next_margin_v + int(round(current_size * 1.15)),
     )
+    left_pos = f"\\an1\\pos({side_margin},{height - current_margin_v})"
+    right_pos = f"\\an3\\pos({width - side_margin},{height - next_margin_v})"
     outline = round(max(2.6, current_size * 0.06), 1)
     active_outline = round(outline + 0.2, 1)
-    x0 = float(side_margin)
     amber = _style_colour("#FFB43B")
     warm_white = _style_colour("#FFF7EA")
     white = _style_colour("#FFFFFF")
@@ -330,20 +396,44 @@ def build_ass(cues: dict, info: dict, width: int, height: int) -> str:
                 f"{{\\fad(90,120)}}{value}"
             )
 
-    for index, cue in enumerate(lines):
-        next_cue = lines[index + 1] if index + 1 < len(lines) else None
-        start = max(0.0, float(cue.get("start", 0.0)))
-        end = max(start + 0.2, float(cue.get("end", start + 0.2)))
-        if next_cue is not None and float(next_cue.get("start", end)) > start:
-            event_end = float(next_cue.get("start", end))
-        else:
-            event_end = min(float(cues.get("duration", end + 0.5)), end + 0.5)
-        event_end = max(start + 0.2, event_end)
-        text = str(cue.get("text") or "")
+    spans = [_cue_singing_span(cue) for cue in lines]
+    video_end = max(
+        float(cues.get("duration", 0.0)),
+        spans[-1][0] + 0.5,
+        spans[-1][1],
+    )
+
+    def slot_layout(slot: str, text: str) -> tuple[str, float, int, int]:
         line_width = measurer.measure(text)
+        if slot == "left":
+            x0 = float(side_margin)
+            position = left_pos
+        else:
+            right_edge = float(width - side_margin)
+            x0 = right_edge - line_width
+            position = right_pos
         pad = outline + 4.0
         x_min = max(0, int(round(x0 - pad)))
         x_max = min(width, int(round(x0 + line_width + pad)))
+        return position, x0, x_min, x_max
+
+    def emit_white(index: int, slot: str, start: float, end: float) -> None:
+        if end <= start:
+            return
+        cue = lines[index]
+        text = str(cue.get("text") or "")
+        position, _, _, _ = slot_layout(slot, text)
+        events.append(
+            f"Dialogue: 1,{ass_time(start)},{ass_time(end)},Next,,0,0,0,,"
+            f"{{{position}}}{_escape_text(text)}"
+        )
+
+    def emit_sung(index: int, slot: str, start: float, end: float) -> None:
+        if end <= start:
+            return
+        cue = lines[index]
+        text = str(cue.get("text") or "")
+        position, x0, x_min, x_max = slot_layout(slot, text)
         clip_tags = _active_clip_tags(
             cue,
             measurer,
@@ -354,20 +444,27 @@ def build_ass(cues: dict, info: dict, width: int, height: int) -> str:
             outline,
         )
         events.append(
-            f"Dialogue: 0,{ass_time(start)},{ass_time(event_end)},CurrentBase,,0,0,0,,"
-            f"{_escape_text(text)}"
+            f"Dialogue: 0,{ass_time(start)},{ass_time(end)},CurrentBase,,0,0,0,,"
+            f"{{{position}}}{_escape_text(text)}"
         )
         events.append(
-            f"Dialogue: 2,{ass_time(start)},{ass_time(event_end)},CurrentActive,,0,0,0,,"
-            f"{clip_tags}{_escape_text(text)}"
+            f"Dialogue: 2,{ass_time(start)},{ass_time(end)},CurrentActive,,0,0,0,,"
+            f"{{{position}}}{clip_tags}{_escape_text(text)}"
         )
 
-        if next_cue is not None:
-            preview_end = max(start + 0.2, float(next_cue.get("start", start + 0.2)))
-            events.append(
-                f"Dialogue: 1,{ass_time(start)},{ass_time(preview_end + 0.04)},Next,,0,0,0,,"
-                f"{_escape_text(str(next_cue.get('text', '')))}"
-            )
+    # Alternating slots: even lines sing upper-left, odd lines sing lower-right.
+    # A slot keeps its line blue until the opposite slot's line starts singing;
+    # then it swaps straight to the line after that one as a white preview.
+    for index, cue in enumerate(lines):
+        start, _ = spans[index]
+        slot = "left" if index % 2 == 0 else "right"
+        preview_start = 0.0 if index < 2 else spans[index - 1][0]
+        emit_white(index, slot, preview_start, start)
+        if index + 1 < len(lines):
+            blue_end = max(start + 0.2, spans[index + 1][0])
+        else:
+            blue_end = video_end
+        emit_sung(index, slot, start, blue_end)
 
     return "\n".join([*header, *events]) + "\n"
 
