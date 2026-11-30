@@ -47,6 +47,17 @@
   border-radius: 999px;
 }
 
+.studio-top-links {
+  display: flex;
+  justify-self: end;
+  gap: 7px;
+}
+
+.studio-top-links .studio-link {
+  justify-self: auto;
+  white-space: nowrap;
+}
+
 .studio-brand {
   display: flex;
   flex-direction: column;
@@ -476,6 +487,21 @@
   line-height: 1.55;
 }
 
+.studio-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.studio-checkbox input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--teal);
+}
+
 .studio-health {
   display: flex;
   flex-direction: column;
@@ -816,6 +842,13 @@
 .studio-manage-note {
   color: var(--teal);
   font-size: 11px;
+}
+
+.studio-publish-error {
+  flex-basis: 100%;
+  color: #ff9b9b;
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .studio-refresh {

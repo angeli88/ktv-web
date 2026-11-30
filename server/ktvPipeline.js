@@ -26,6 +26,10 @@ const STAGE_LABELS = {
   render: '渲染视频',
   done: '完成',
 };
+const IMPORT_STAGE_LABELS = {
+  download: '下载视频',
+  done: '完成',
+};
 
 const pending = [];
 const running = new Map();
@@ -195,6 +199,21 @@ export function getKtvJob(id) {
   return publicJob(readJob(String(id || '')));
 }
 
+function findActiveJobByUrl(url) {
+  ensureDir(DATA_DIR);
+  for (const entry of fs.readdirSync(DATA_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const job = readJob(entry.name);
+    if (
+      job?.url === url &&
+      (job.status === 'queued' || job.status === 'running')
+    ) {
+      return job;
+    }
+  }
+  return null;
+}
+
 export function deleteKtvJob(id) {
   const key = String(id || '');
   const job = readJob(key);
@@ -241,8 +260,27 @@ export function publishKtvJob(id) {
   const artist = cleanText(job.song?.artist || job.request?.artist || '', 80);
   const local = publishLocalTrack({ title, artist, videoPath: video });
   job.local = { ...local, publishedAt: Date.now() };
+  job.message =
+    job.mode === 'import' ? '原视频已加入本地曲库' : 'KTV 视频已加入本地曲库';
+  delete job.publishError;
   writeJob(key, job);
   return publicJob(job);
+}
+
+function autoPublishJob(id) {
+  const job = readJob(id);
+  if (!job?.autoPublish || job.local || job.status !== 'completed') return;
+  try {
+    publishKtvJob(id);
+  } catch (error) {
+    const latest = readJob(id);
+    if (!latest) return;
+    latest.publishError = {
+      message: String(error?.message || error),
+      at: Date.now(),
+    };
+    writeJob(id, latest);
+  }
 }
 
 export async function searchKtvLyrics(input = {}) {
@@ -308,17 +346,35 @@ export function createKtvJob(input = {}) {
     error.status = 400;
     throw error;
   }
+  const requestedMode = cleanText(input.mode, 20).toLowerCase();
+  if (requestedMode && requestedMode !== 'ktv' && requestedMode !== 'import') {
+    const error = new Error('不支持的任务类型');
+    error.status = 400;
+    throw error;
+  }
+  const mode = requestedMode === 'import' ? 'import' : 'ktv';
+  if (mode === 'import') {
+    const active = findActiveJobByUrl(url);
+    if (active) {
+      const error = new Error('这个视频已经在下载或制作队列中');
+      error.status = 409;
+      throw error;
+    }
+  }
   const lyrics = cleanText(input.lyrics, 50000);
   const id = makeId();
   const now = Date.now();
+  const stageLabels = mode === 'import' ? IMPORT_STAGE_LABELS : STAGE_LABELS;
   const job = {
     id,
     url,
+    mode,
+    autoPublish: mode === 'import' ? true : Boolean(input.autoPublish),
     status: 'queued',
     stage: 'download',
     stageLabel: STAGE_LABELS.download,
     progress: 0,
-    message: '等待处理…',
+    message: mode === 'import' ? '等待下载…' : '等待处理…',
     createdAt: now,
     updatedAt: now,
     startedAt: null,
@@ -329,7 +385,7 @@ export function createKtvJob(input = {}) {
       language: cleanText(input.language, 20) || 'auto',
       lyrics: lyrics || null,
     },
-    stages: Object.entries(STAGE_LABELS)
+    stages: Object.entries(stageLabels)
       .filter(([key]) => key !== 'done')
       .map(([key, label]) => ({
         key,
@@ -415,6 +471,7 @@ function pump() {
       } else if (code === 0 && latest?.status !== 'completed') {
         finish('KTV 流水线结束，但没有生成完整成品');
       } else {
+        autoPublishJob(id);
         finish(null);
       }
     });
@@ -436,8 +493,13 @@ export function resolveKtvArtifact(id, filename) {
 }
 
 export function resolveKtvVideo(id) {
-  const artifact = resolveKtvArtifact(id, 'ktv.mp4');
-  return artifact?.key === 'video' ? artifact.path : null;
+  const job = readJob(String(id || ''));
+  const relative = job?.artifacts?.video;
+  if (!relative) return null;
+  const absolute = path.resolve(jobDir(job.id), relative);
+  const root = path.resolve(jobDir(job.id));
+  if (!absolute.startsWith(`${root}${path.sep}`) || !fs.existsSync(absolute)) return null;
+  return absolute;
 }
 
 function commandExists(command) {

@@ -88,6 +88,8 @@ export async function createKtvJob(input: {
   artist?: string;
   lyrics?: string;
   language?: string;
+  mode?: 'ktv' | 'import';
+  autoPublish?: boolean;
 }): Promise<KtvJob> {
   const res = await fetch('/api/ktv/jobs', {
     method: 'POST',

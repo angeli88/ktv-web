@@ -289,6 +289,7 @@ def run_job(job_path: Path) -> int:
     writer = JobWriter(job_path, job)
     writer.update(status="running", startedAt=job.get("startedAt") or now_ms())
     request = job.get("request") or {}
+    import_only = str(job.get("mode") or "").strip().lower() == "import"
 
     try:
         writer.begin("download", "正在解析并下载视频…")
@@ -296,16 +297,30 @@ def run_job(job_path: Path) -> int:
         metadata = probe_video(media["source"])
         info = {
             "title": str(request.get("title") or media.get("title") or "KTV"),
-            "artist": str(request.get("artist") or media.get("artist") or ""),
+            "artist": str(request.get("artist") or ("" if import_only else media.get("artist")) or ""),
             "cover": media.get("cover"),
             "provider": media.get("provider"),
             "providerId": media.get("providerId"),
             "duration": metadata["duration"],
         }
-        if metadata["duration"] > float(os.environ.get("KTV_MAX_DURATION", "900")):
+        if not import_only and metadata["duration"] > float(os.environ.get("KTV_MAX_DURATION", "900")):
             raise StageError("download", "视频超过 15 分钟，暂不处理")
         writer.update(song=info)
         writer.finish("download", f"{metadata['width']}×{metadata['height']} · {metadata['duration']:.1f}s")
+
+        if import_only:
+            target = output / "source.mp4"
+            shutil.copy2(media["source"], target)
+            writer.update(
+                status="completed",
+                stage="done",
+                progress=1,
+                message="原视频已下载，正在加入本地曲库",
+                finishedAt=now_ms(),
+                artifacts={"video": "output/source.mp4"},
+                error=None,
+            )
+            return 0
 
         writer.begin("lyrics", "正在准备歌词…")
         lyrics = prepare_lyrics(

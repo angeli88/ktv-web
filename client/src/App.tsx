@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Display } from './pages/Display';
+import { Library } from './pages/Library';
 import { Mobile } from './pages/Mobile';
 import { MobileLyrics } from './pages/MobileLyrics';
 import { Settings } from './pages/Settings';
@@ -14,6 +15,7 @@ export default function App() {
         <Route path="/mobile/lyrics" element={<MobileLyrics />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/studio" element={<Studio />} />
+        <Route path="/library" element={<Library />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

@@ -134,6 +134,18 @@ function mediaPaths(root, name) {
   };
 }
 
+function invalidateCaches() {
+  if (dbCache.db) {
+    try {
+      dbCache.db.close();
+    } catch {
+      // ignore
+    }
+  }
+  dbCache = { root: '', db: null, mtimeMs: 0 };
+  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+}
+
 function mapRow(row, root, index = 0) {
   const name = String(row.name || '');
   const artists = matchSingers(name);
@@ -270,6 +282,17 @@ function sanitizeLibraryPart(value) {
     .trim();
 }
 
+function normalizeLibraryName(value) {
+  const withoutExtension = String(value || '').trim().replace(/\.mp4$/i, '');
+  const name = sanitizeLibraryPart(withoutExtension);
+  if (!name) throw new Error('文件名不能为空');
+  const characters = [...name];
+  if (characters.length > 60) {
+    throw new Error('文件名不能超过 60 个字符');
+  }
+  return name;
+}
+
 function libraryTrackName(title, artist) {
   const cleanTitle = sanitizeLibraryPart(title);
   const cleanArtist = sanitizeLibraryPart(artist);
@@ -322,6 +345,195 @@ export function publishLocalTrack({ title, artist, videoPath } = {}) {
     db.close();
   }
 
-  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+  invalidateCaches();
   return { id, name, path: target, replaced };
+}
+
+export function renameLocalTrack(id, nextValue) {
+  const localId = Number(id);
+  if (!Number.isInteger(localId) || localId <= 0) throw new Error('无效的曲库歌曲 ID');
+  const nextName = normalizeLibraryName(nextValue);
+  const root = resolveRoot();
+  const dbFile = dbPathFor(root);
+  if (!fs.existsSync(dbFile)) throw new Error(`本地曲库数据库不存在: ${dbFile}`);
+
+  const db = new DatabaseSync(dbFile, { timeout: 5000 });
+  let changed = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare('SELECT id, name FROM files WHERE id = ?').get(localId);
+    if (!row) {
+      const error = new Error('本地歌曲不存在');
+      error.status = 404;
+      throw error;
+    }
+    const oldName = String(row.name || '');
+    if (oldName === nextName) {
+      db.exec('COMMIT');
+      const track = mapRow({ id: localId, name: oldName }, root, 0);
+      return { id: localId, name: oldName, title: track.title, artist: track.artist, oldName };
+    }
+
+    const duplicate = db
+      .prepare('SELECT id FROM files WHERE name = ? AND id <> ?')
+      .get(nextName, localId);
+    if (duplicate) {
+      const error = new Error(`文件名已存在: ${nextName}`);
+      error.status = 409;
+      throw error;
+    }
+
+    const oldFiles = mediaPaths(root, oldName);
+    const nextFiles = mediaPaths(root, nextName);
+    if (Object.values(nextFiles).some((file) => fs.existsSync(file))) {
+      const error = new Error(`目标文件已存在: ${nextName}.mp4`);
+      error.status = 409;
+      throw error;
+    }
+
+    const moved = [];
+    try {
+      for (const key of ['video', 'vocals', 'accompaniment']) {
+        if (!fs.existsSync(oldFiles[key])) continue;
+        fs.renameSync(oldFiles[key], nextFiles[key]);
+        moved.push([oldFiles[key], nextFiles[key]]);
+      }
+      db.prepare(
+        'UPDATE files SET name = ?, update_time = CURRENT_TIMESTAMP WHERE id = ?',
+      ).run(nextName, localId);
+      const historyTable = db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'history'")
+        .get();
+      if (historyTable) {
+        db.prepare(
+          'UPDATE history SET name = ?, update_time = CURRENT_TIMESTAMP WHERE name = ?',
+        ).run(nextName, oldName);
+      }
+      db.exec('COMMIT');
+      changed = true;
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      for (const [from, to] of moved.reverse()) {
+        try {
+          fs.renameSync(to, from);
+        } catch {
+          // best effort restore
+        }
+      }
+      throw error;
+    }
+
+    const track = mapRow({ id: localId, name: nextName }, root, 0);
+    return {
+      id: localId,
+      name: nextName,
+      oldName,
+      title: track.title,
+      artist: track.artist,
+      renamedFiles: moved.map(([, to]) => path.basename(to)),
+    };
+  } catch (error) {
+    if (changed) throw error;
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // transaction may already be closed
+    }
+    throw error;
+  } finally {
+    db.close();
+    if (changed) invalidateCaches();
+  }
+}
+
+export function deleteLocalTrack(id) {
+  const localId = Number(id);
+  if (!Number.isInteger(localId) || localId <= 0) throw new Error('无效的曲库歌曲 ID');
+  const root = resolveRoot();
+  const dbFile = dbPathFor(root);
+  if (!fs.existsSync(dbFile)) throw new Error(`本地曲库数据库不存在: ${dbFile}`);
+
+  const db = new DatabaseSync(dbFile, { timeout: 5000 });
+  let changed = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare('SELECT id, name FROM files WHERE id = ?').get(localId);
+    if (!row) {
+      const error = new Error('本地歌曲不存在');
+      error.status = 404;
+      throw error;
+    }
+    const name = String(row.name || '');
+    const files = mediaPaths(root, name);
+    const moved = [];
+    const stamp = `${process.pid}-${Date.now()}`;
+    try {
+      let index = 0;
+      for (const key of ['video', 'vocals', 'accompaniment']) {
+        if (!fs.existsSync(files[key])) continue;
+        const temporary = `${files[key]}.deleting-${stamp}-${index++}`;
+        fs.renameSync(files[key], temporary);
+        moved.push([files[key], temporary]);
+      }
+
+      const relationsTable = db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'songtagrelation'")
+        .get();
+      if (relationsTable) {
+        db.prepare('DELETE FROM songtagrelation WHERE song_id = ?').run(localId);
+      }
+      const historyTable = db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'history'")
+        .get();
+      if (historyTable) {
+        db.prepare('DELETE FROM history WHERE name = ?').run(name);
+      }
+      db.prepare('DELETE FROM files WHERE id = ?').run(localId);
+      db.exec('COMMIT');
+      changed = true;
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      for (const [original, temporary] of moved.reverse()) {
+        try {
+          fs.renameSync(temporary, original);
+        } catch {
+          // best effort restore
+        }
+      }
+      throw error;
+    }
+
+    for (const [, temporary] of moved) {
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {
+        // The database row is already gone; leave the temp file for manual cleanup.
+      }
+    }
+    return {
+      id: localId,
+      name,
+      deletedFiles: moved.map(([original]) => path.basename(original)),
+    };
+  } catch (error) {
+    if (!changed) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // transaction may already be closed
+      }
+    }
+    throw error;
+  } finally {
+    db.close();
+    if (changed) invalidateCaches();
+  }
 }

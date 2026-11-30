@@ -109,6 +109,8 @@ export interface KtvStage {
 export interface KtvJob {
   id: string;
   url: string;
+  mode?: 'ktv' | 'import';
+  autoPublish?: boolean;
   status: KtvJobStatus;
   stage: string;
   stageLabel?: string;
@@ -161,6 +163,10 @@ export interface KtvJob {
     replaced?: boolean;
     publishedAt?: number;
   };
+  publishError?: {
+    message: string;
+    at?: number;
+  } | null;
   error?: { code: string; message: string } | null;
 }
 

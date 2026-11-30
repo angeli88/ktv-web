@@ -66,6 +66,16 @@
   text-decoration: none;
 }
 
+.mobile-library-link {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 170, 60, 0.13);
+  color: #b86d00;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
 .mobile-content {
   flex: 1;
   overflow-y: auto;
@@ -1067,6 +1077,30 @@
 
 .btn-add:disabled {
   opacity: 0.6;
+  cursor: default;
+}
+
+.track-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-import {
+  border: 1px solid rgba(251, 114, 153, 0.25);
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(251, 114, 153, 0.1);
+  color: #d84f7f;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-import:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 

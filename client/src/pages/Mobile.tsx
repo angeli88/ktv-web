@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatTime, useRoom } from '../hooks/useRoom';
+import { createKtvJob } from '../lib/ktvApi';
 import {
   fetchArtistList,
   fetchArtistTracks,
@@ -248,6 +249,7 @@ export function Mobile() {
     Number.isFinite(room.volume) ? room.volume : 0.06,
   );
   const [addingUid, setAddingUid] = useState<string | null>(null);
+  const [importingUid, setImportingUid] = useState<string | null>(null);
   const toastTimerRef = useRef(0);
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [historySort, setHistorySort] = useState<'played' | 'frequent'>('played');
@@ -659,14 +661,26 @@ export function Mobile() {
           {t.artist ? <span className="track-artist">{t.artist}</span> : null}
         </div>
         <span className={`source-tag source-${t.source}`}>{SOURCE_LABEL[t.source]}</span>
-        <button
-          type="button"
-          className="btn-add"
-          disabled={addingUid !== null}
-          onClick={() => handleAdd(t)}
-        >
-          {addingUid === t.uid ? '点歌中…' : '点歌'}
-        </button>
+        <div className="track-actions">
+          {t.source === 'bilibili' && (
+            <button
+              type="button"
+              className="btn-import"
+              disabled={importingUid !== null || addingUid !== null}
+              onClick={() => void handleImport(t)}
+            >
+              {importingUid === t.uid ? '提交中…' : '入库'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-add"
+            disabled={addingUid !== null || importingUid !== null}
+            onClick={() => void handleAdd(t)}
+          >
+            {addingUid === t.uid ? '点歌中…' : '点歌'}
+          </button>
+        </div>
       </li>
     ));
 
@@ -685,6 +699,29 @@ export function Mobile() {
       showToast(e instanceof Error ? e.message : '点歌失败，请稍后重试');
     } finally {
       setAddingUid(null);
+    }
+  };
+
+  const handleImport = async (track: SearchTrack) => {
+    if (importingUid) return;
+    const rawId = track.bvid || track.songid || '';
+    const bvid = rawId.match(/BV[0-9A-Za-z]{10}/)?.[0];
+    if (!bvid) {
+      showToast('这条 B 站视频缺少 BV 号，无法入库');
+      return;
+    }
+    setImportingUid(track.uid);
+    try {
+      await createKtvJob({
+        url: `https://www.bilibili.com/video/${bvid}`,
+        mode: 'import',
+        autoPublish: true,
+      });
+      showToast(`已提交入库：${track.title}，完成后自动加入曲库`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '提交入库失败');
+    } finally {
+      setImportingUid(null);
     }
   };
 
@@ -747,6 +784,9 @@ export function Mobile() {
       <header className="mobile-topbar">
         <span className="mobile-topbar-title">KTV 点歌</span>
         <div className="mobile-topbar-actions">
+          <Link to="/library" className="mobile-library-link" title="本地曲库管理">
+            曲库
+          </Link>
           <Link to="/studio" className="mobile-studio-link" title="制作逐字 KTV">
             制作
           </Link>
@@ -971,7 +1011,9 @@ export function Mobile() {
                         <span>收藏夹</span>
                       </button>
                     </div>
-                    <p className="local-browse-hint">登录 B 站后可查看自己的收藏夹</p>
+                    <p className="local-browse-hint">
+                      登录 B 站后可查看收藏夹，并在每条视频右侧单独入库
+                    </p>
                   </>
                 ) : (
                   <>

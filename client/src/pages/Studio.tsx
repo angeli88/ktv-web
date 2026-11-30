@@ -62,6 +62,7 @@ export function Studio() {
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [language, setLanguage] = useState('auto');
+  const [autoPublish, setAutoPublish] = useState(false);
   const [lyrics, setLyrics] = useState('');
   const [showLyrics, setShowLyrics] = useState(false);
   const [lyricKeyword, setLyricKeyword] = useState('');
@@ -156,6 +157,7 @@ export function Studio() {
         artist,
         lyrics,
         language,
+        autoPublish,
       });
       setJob(created);
       setJobs((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
@@ -298,9 +300,14 @@ export function Studio() {
           <strong>逐字 KTV 制作台</strong>
           <span>下载 · 分离 · 对齐 · 渲染</span>
         </div>
-        <Link to="/" className="studio-link">
-          大屏
-        </Link>
+        <div className="studio-top-links">
+          <Link to="/library" className="studio-link">
+            曲库管理
+          </Link>
+          <Link to="/" className="studio-link">
+            大屏
+          </Link>
+        </div>
       </header>
 
       <main className="studio-layout">
@@ -482,6 +489,14 @@ export function Studio() {
             )}
 
             {error && <p className="studio-error">{error}</p>}
+            <label className="studio-checkbox">
+              <input
+                type="checkbox"
+                checked={autoPublish}
+                onChange={(e) => setAutoPublish(e.target.checked)}
+              />
+              <span>生成完成后自动入库 LOCAL 曲库</span>
+            </label>
             <button type="submit" className="studio-submit" disabled={loading}>
               {loading ? '正在创建…' : '开始生成 KTV'}
             </button>
@@ -662,6 +677,11 @@ export function Studio() {
                   <span className="studio-manage-note" title={job.local.path}>
                     已入库：{job.local.name}
                     {job.local.replaced ? '（覆盖同名）' : ''}
+                  </span>
+                )}
+                {job.publishError && (
+                  <span className="studio-publish-error">
+                    自动入库失败：{job.publishError.message}
                   </span>
                 )}
               </div>

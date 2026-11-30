@@ -68,7 +68,7 @@ services:
       CREDENTIAL_CHECK_INTERVAL_MS: "1800000"
     volumes:
       - ./server/data:/app/server/data
-      - ${LOCAL_KTV_PATH:-/Users/li/KTV}:/data/ktv:ro
+      - ${LOCAL_KTV_PATH:-/Users/li/KTV}:/data/ktv
       - ${LOCAL_SINGER_CSV:-/Users/li/Code/github/karaoke/static/file/singer_.csv}:/data/singers.csv:ro
     depends_on:
       - ncm-api

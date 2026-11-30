@@ -1,4 +1,10 @@
-import { resolveLocalMediaPath, searchLocal, localLibraryHealth } from './localLibrary.js';
+import {
+  deleteLocalTrack,
+  localLibraryHealth,
+  renameLocalTrack,
+  resolveLocalMediaPath,
+  searchLocal,
+} from './localLibrary.js';
 import express from 'express';
 import { createServer } from 'http';
 import { Readable } from 'stream';
@@ -653,6 +659,22 @@ app.get('/api/local/search', (req, res) => {
     res.json(searchLocal(q, page));
   } catch (e) {
     res.status(502).json({ error: String(e?.message || e) });
+  }
+});
+
+app.patch('/api/local/tracks/:id', (req, res) => {
+  try {
+    res.json(renameLocalTrack(req.params.id, req.body?.name));
+  } catch (e) {
+    res.status(e?.status || 400).json({ error: String(e?.message || e) });
+  }
+});
+
+app.delete('/api/local/tracks/:id', (req, res) => {
+  try {
+    res.json(deleteLocalTrack(req.params.id));
+  } catch (e) {
+    res.status(e?.status || 500).json({ error: String(e?.message || e) });
   }
 });
 

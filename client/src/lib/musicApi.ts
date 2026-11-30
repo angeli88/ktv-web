@@ -70,6 +70,27 @@ export async function fetchLocalTracks(page = 1, keyword = ''): Promise<TracksPa
   };
 }
 
+export async function renameLocalTrack(
+  id: number,
+  name: string,
+): Promise<{ id: number; name: string; oldName?: string; title?: string; artist?: string }> {
+  const res = await fetch(`/api/local/tracks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  return parseApiJson(res, '修改文件名失败');
+}
+
+export async function deleteLocalTrack(
+  id: number,
+): Promise<{ id: number; name: string; deletedFiles?: string[] }> {
+  const res = await fetch(`/api/local/tracks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return parseApiJson(res, '删除视频失败');
+}
+
 export async function fetchChartList(source: MusicSource): Promise<ChartItem[]> {
   const res = await fetch(`/api/music/charts?source=${source}`);
   const json = await parseApiJson<{ charts?: ChartItem[] }>(res, '加载榜单失败');
