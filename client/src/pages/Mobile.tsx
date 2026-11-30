@@ -746,9 +746,14 @@ export function Mobile() {
     <div className="mobile-app">
       <header className="mobile-topbar">
         <span className="mobile-topbar-title">KTV 点歌</span>
-        <Link to="/settings" className="mobile-settings-link" title="账号登录">
-          登录
-        </Link>
+        <div className="mobile-topbar-actions">
+          <Link to="/studio" className="mobile-studio-link" title="制作逐字 KTV">
+            制作
+          </Link>
+          <Link to="/settings" className="mobile-settings-link" title="账号登录">
+            登录
+          </Link>
+        </div>
       </header>
       <main className="mobile-content" ref={contentRef}>
         {tab === 'remote' && (

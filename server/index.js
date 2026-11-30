@@ -47,6 +47,15 @@ import {
   fetchBilibiliFavorites,
   fetchBilibiliFavoriteTracks,
 } from './bilibiliBridge.js';
+import {
+  createKtvJob,
+  getKtvHealth,
+  getKtvJob,
+  listKtvJobs,
+  recoverKtvJobs,
+  resolveKtvArtifact,
+  resolveKtvVideo,
+} from './ktvPipeline.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 5173;
@@ -252,6 +261,51 @@ app.get('/api/music/bilibili/favorites/:id/tracks', async (req, res) => {
     }
     res.status(502).json({ error: String(e?.message || e) });
   }
+});
+
+app.get('/api/ktv/health', async (_req, res) => {
+  res.json(await getKtvHealth());
+});
+
+app.get('/api/ktv/jobs', (req, res) => {
+  res.json({ jobs: listKtvJobs(Number(req.query.limit || 20)) });
+});
+
+app.post('/api/ktv/jobs', (req, res) => {
+  try {
+    const job = createKtvJob(req.body || {});
+    res.status(202).json({ job });
+  } catch (e) {
+    res.status(e?.status || 400).json({ error: String(e?.message || e) });
+  }
+});
+
+app.get('/api/ktv/jobs/:id', (req, res) => {
+  const job = getKtvJob(req.params.id);
+  if (!job) return res.status(404).json({ error: 'job not found' });
+  res.json({ job });
+});
+
+app.get('/api/ktv/jobs/:id/video', (req, res) => {
+  const file = resolveKtvVideo(req.params.id);
+  if (!file) return res.status(404).json({ error: 'video not ready' });
+  res.set('Accept-Ranges', 'bytes');
+  res.set('Cache-Control', 'private, max-age=60');
+  res.type('video/mp4');
+  res.sendFile(file);
+});
+
+app.get('/api/ktv/jobs/:id/file/:name', (req, res) => {
+  const artifact = resolveKtvArtifact(req.params.id, req.params.name);
+  if (!artifact) return res.status(404).json({ error: 'file not found' });
+  const ext = path.extname(artifact.path).toLowerCase();
+  if (ext === '.ass' || ext === '.json' || ext === '.txt') {
+    res.type('text/plain; charset=utf-8');
+  } else if (ext === '.jpg' || ext === '.jpeg') {
+    res.type('image/jpeg');
+  }
+  res.set('Cache-Control', 'private, max-age=300');
+  res.sendFile(artifact.path);
 });
 
 app.get('/api/login/status', async (_req, res) => {
@@ -756,6 +810,7 @@ if (isProd) {
 }
 
 function startServer() {
+  recoverKtvJobs();
   httpServer.listen(PORT, '0.0.0.0', () => {
     const lan = getLanIp();
     startCredentialMaintenance();

@@ -9,5 +9,6 @@ services/QQMusicApi/web/data/
 *.tsbuildinfo
 server/data/
 services/bilibili-bridge/.venv/
+services/ktv-pipeline/.venv/
 __pycache__/
 *.pyc

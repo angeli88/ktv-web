@@ -93,3 +93,91 @@ export interface BiliFavoriteItem {
   cover?: string | null;
   mediaCount?: number;
 }
+
+export type KtvJobStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type KtvStageStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export interface KtvStage {
+  key: string;
+  label: string;
+  status: KtvStageStatus;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  message?: string;
+}
+
+export interface KtvJob {
+  id: string;
+  url: string;
+  status: KtvJobStatus;
+  stage: string;
+  stageLabel?: string;
+  progress: number;
+  message?: string;
+  createdAt: number;
+  updatedAt: number;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  request: {
+    title?: string;
+    artist?: string;
+    language?: string;
+    lyrics?: string | null;
+  };
+  song?: {
+    title?: string;
+    artist?: string;
+    duration?: number;
+    cover?: string | null;
+    provider?: string;
+    providerId?: string;
+  };
+  lyrics?: {
+    provider?: string;
+    synced?: boolean;
+    lines?: string[];
+  };
+  language?: string;
+  quality?: {
+    coverage?: number;
+    fallbackLines?: number;
+    fallbackRuns?: number;
+    aligner?: {
+      engine?: string;
+      model?: string;
+      device?: string;
+      segmented?: boolean;
+      timestampCorrections?: number;
+    };
+    warnings?: string[];
+  };
+  stages?: KtvStage[];
+  artifacts?: Record<string, string | null>;
+  files?: Record<string, string>;
+  error?: { code: string; message: string } | null;
+}
+
+export interface KtvHealth {
+  ok: boolean;
+  checks: {
+    ffmpeg: boolean;
+    ffprobe: boolean;
+    bilibiliBridge: boolean;
+    pipelinePython: boolean;
+    assFilter?: boolean;
+    qwenAligner?: boolean;
+    fasterWhisper?: boolean;
+    audioSeparator?: boolean;
+    ytdlp?: boolean;
+  };
+  python: string;
+  pipelineDir: string;
+  aligner?: string;
+  qwenModel?: string;
+  whisperModel: string;
+  separatorModel: string;
+  concurrency: number;
+  venv?: boolean;
+  detail?: string | null;
+  hint?: string | null;
+}

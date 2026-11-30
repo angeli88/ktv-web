@@ -15,3 +15,6 @@ services/QQMusicApi/.git
 services/api-enhanced/.git
 services/bilibili-bridge/.venv
 services/bilibili-bridge/.git
+services/ktv-pipeline/.venv
+__pycache__
+*.pyc

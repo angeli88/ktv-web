@@ -50,6 +50,22 @@
   font-weight: 600;
 }
 
+.mobile-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-studio-link {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(212, 58, 92, 0.1);
+  color: var(--brand);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
 .mobile-content {
   flex: 1;
   overflow-y: auto;

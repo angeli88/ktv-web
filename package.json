@@ -12,6 +12,8 @@
     "start": "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy NODE_ENV=production node server/index.js",
     "services:install": "npm install --prefix services/api-enhanced && cd services/QQMusicApi && uv sync --group web && cd ../bilibili-bridge && uv sync",
     "services:start": "concurrently -n ncm,qq,bili -c cyan,green,yellow \"npm run services:ncm\" \"npm run services:qq\" \"npm run services:bili\"",
+    "ktv:setup": "bash services/ktv-pipeline/setup.sh",
+    "ktv:test": "PYTHONPATH=services/ktv-pipeline python3 -m unittest discover -s services/ktv-pipeline/tests -v",
     "services:ncm": "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy NCM_CHECK_VERSION=false PORT=3000 node services/api-enhanced/app.js",
     "services:qq": "cp config/qq-api.toml services/QQMusicApi/web/config.toml && cd services/QQMusicApi && env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy uv run web/run.py",
     "services:bili": "cd services/bilibili-bridge && env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy PORT=8091 uv run bilibili-bridge",

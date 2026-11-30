@@ -3,6 +3,7 @@ import { Display } from './pages/Display';
 import { Mobile } from './pages/Mobile';
 import { MobileLyrics } from './pages/MobileLyrics';
 import { Settings } from './pages/Settings';
+import { Studio } from './pages/Studio';
 
 export default function App() {
   return (
@@ -12,6 +13,7 @@ export default function App() {
         <Route path="/mobile" element={<Mobile />} />
         <Route path="/mobile/lyrics" element={<MobileLyrics />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/studio" element={<Studio />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

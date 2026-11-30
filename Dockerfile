@@ -11,7 +11,7 @@ RUN npm run build
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends tini python3 \
+  && apt-get install -y --no-install-recommends tini python3 ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -21,6 +21,8 @@ RUN npm ci --prefix server --omit=dev
 
 COPY server/ ./server/
 COPY --from=client-build /app/client/dist ./client/dist
+# 制作流水线源码；模型依赖需按 README 在宿主机或自定义镜像中准备
+COPY services/ktv-pipeline/ ./services/ktv-pipeline/
 # QQ 加密歌词解密（仅需 qqmusic_api/algorithms，无需完整 uv 环境）
 COPY services/QQMusicApi/qqmusic_api ./qqmusic_api/qqmusic_api
 
