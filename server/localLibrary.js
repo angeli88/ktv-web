@@ -262,3 +262,66 @@ export function resolveLocalMediaPath(id) {
   const { files } = getLocalSongById(id);
   return files.video;
 }
+
+function sanitizeLibraryPart(value) {
+  return String(value || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function libraryTrackName(title, artist) {
+  const cleanTitle = sanitizeLibraryPart(title);
+  const cleanArtist = sanitizeLibraryPart(artist);
+  let name =
+    cleanArtist && cleanTitle
+      ? `${cleanArtist}《${cleanTitle}》`
+      : cleanTitle || cleanArtist || `KTV-${Date.now()}`;
+  const characters = [...name];
+  if (characters.length > 60) name = characters.slice(0, 60).join('');
+  return name;
+}
+
+export function publishLocalTrack({ title, artist, videoPath } = {}) {
+  const source = path.resolve(String(videoPath || ''));
+  if (!videoPath || !fs.existsSync(source) || !fs.statSync(source).isFile()) {
+    throw new Error('成片文件不存在');
+  }
+  const root = resolveRoot();
+  if (!fs.existsSync(root)) throw new Error(`本地曲库目录不存在: ${root}`);
+  const dbFile = dbPathFor(root);
+  if (!fs.existsSync(dbFile)) throw new Error(`本地曲库数据库不存在: ${dbFile}`);
+
+  const name = libraryTrackName(title, artist);
+  const target = path.join(root, `${name}.mp4`);
+  const temporary = `${target}.part-${process.pid}-${Date.now()}`;
+  try {
+    fs.copyFileSync(source, temporary);
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+
+  let id = null;
+  let replaced = false;
+  const db = new DatabaseSync(dbFile, { timeout: 5000 });
+  try {
+    const row = db.prepare('SELECT id FROM files WHERE name = ?').get(name);
+    if (row) {
+      id = Number(row.id);
+      replaced = true;
+      db.prepare(
+        'UPDATE files SET is_sing = 1, update_time = CURRENT_TIMESTAMP WHERE id = ?',
+      ).run(id);
+    } else {
+      const info = db.prepare('INSERT INTO files (name, is_sing) VALUES (?, 1)').run(name);
+      id = Number(info.lastInsertRowid);
+    }
+  } finally {
+    db.close();
+  }
+
+  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+  return { id, name, path: target, replaced };
+}

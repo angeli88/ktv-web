@@ -154,6 +154,13 @@ export interface KtvJob {
   stages?: KtvStage[];
   artifacts?: Record<string, string | null>;
   files?: Record<string, string>;
+  local?: {
+    id?: number;
+    name?: string;
+    path?: string;
+    replaced?: boolean;
+    publishedAt?: number;
+  };
   error?: { code: string; message: string } | null;
 }
 
@@ -180,4 +187,33 @@ export interface KtvHealth {
   venv?: boolean;
   detail?: string | null;
   hint?: string | null;
+}
+
+export interface KtvLyricCandidate {
+  key: string;
+  source: 'netease' | 'qq' | 'lrclib';
+  provider: string;
+  providerId: string;
+  title: string;
+  artist: string;
+  duration?: number | null;
+  synced?: boolean | null;
+  score?: number | null;
+}
+
+export interface KtvLyricsSearchResult {
+  keyword: string;
+  candidates: KtvLyricCandidate[];
+  errors: string[];
+}
+
+export interface KtvSelectedLyric {
+  provider: string;
+  providerId?: string | null;
+  trackName?: string;
+  artistName?: string;
+  duration?: number | null;
+  synced?: boolean;
+  lines: string[];
+  raw?: string;
 }

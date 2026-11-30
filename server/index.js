@@ -49,12 +49,16 @@ import {
 } from './bilibiliBridge.js';
 import {
   createKtvJob,
+  deleteKtvJob,
+  fetchKtvLyric,
   getKtvHealth,
   getKtvJob,
   listKtvJobs,
+  publishKtvJob,
   recoverKtvJobs,
   resolveKtvArtifact,
   resolveKtvVideo,
+  searchKtvLyrics,
 } from './ktvPipeline.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -284,6 +288,47 @@ app.get('/api/ktv/jobs/:id', (req, res) => {
   const job = getKtvJob(req.params.id);
   if (!job) return res.status(404).json({ error: 'job not found' });
   res.json({ job });
+});
+
+app.get('/api/ktv/lyrics/search', async (req, res) => {
+  try {
+    res.json(
+      await searchKtvLyrics({
+        keyword: req.query.keyword,
+        title: req.query.title,
+        artist: req.query.artist,
+        duration: req.query.duration,
+      }),
+    );
+  } catch (e) {
+    res.status(e?.status || 502).json({ error: String(e?.message || e) });
+  }
+});
+
+app.post('/api/ktv/lyrics/fetch', async (req, res) => {
+  try {
+    res.json({ lyric: await fetchKtvLyric(req.body || {}) });
+  } catch (e) {
+    res.status(e?.status || 502).json({ error: String(e?.message || e) });
+  }
+});
+
+app.delete('/api/ktv/jobs/:id', (req, res) => {
+  try {
+    const removed = deleteKtvJob(req.params.id);
+    if (!removed) return res.status(404).json({ error: '任务不存在' });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(e?.status || 500).json({ error: String(e?.message || e) });
+  }
+});
+
+app.post('/api/ktv/jobs/:id/publish', (req, res) => {
+  try {
+    res.json({ job: publishKtvJob(req.params.id) });
+  } catch (e) {
+    res.status(e?.status || 500).json({ error: String(e?.message || e) });
+  }
 });
 
 app.get('/api/ktv/jobs/:id/video', (req, res) => {

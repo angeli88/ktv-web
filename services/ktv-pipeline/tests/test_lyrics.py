@@ -5,8 +5,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ktv_pipeline.lyric_providers import fetch_netease, fetch_qq
-from ktv_pipeline.lyrics import LyricsError, fetch_lyrics, prepare_lyrics
+from ktv_pipeline.lyric_providers import Candidate, fetch_netease, fetch_netease_candidate, fetch_qq
+from ktv_pipeline.lyrics import (
+    LyricsError,
+    fetch_lyric_candidate,
+    fetch_lyrics,
+    prepare_lyrics,
+    search_lyric_candidates,
+)
 from ktv_pipeline.text import parse_lyrics
 
 
@@ -179,6 +185,65 @@ class ProviderOrderTest(unittest.TestCase):
         self.assertEqual(result["provider"], "manual")
         self.assertEqual(result["lines"], ["你问我爱你有多深", "我爱你有几分"])
         netease.assert_not_called()
+
+
+class LyricSelectionTest(unittest.TestCase):
+    def test_search_interleaves_provider_candidates_and_reports_partial_errors(self):
+        netease = Candidate("1", "月亮代表我的心", "邓丽君", 208, 12)
+        qq = Candidate("mid-1", "月亮代表我的心", "邓丽君", 209, 11)
+        lrclib = Candidate("9", "月亮代表我的心", "邓丽君", 208, 10, synced=True)
+        with patch(
+            "ktv_pipeline.lyrics.search_netease_candidates",
+            return_value=[netease],
+        ), patch(
+            "ktv_pipeline.lyrics.search_qq_candidates",
+            return_value=[qq],
+        ), patch(
+            "ktv_pipeline.lyrics._search_lrclib",
+            side_effect=RuntimeError("LRCLIB offline"),
+        ):
+            result = search_lyric_candidates(
+                keyword="月亮代表我的心 邓丽君",
+                title="月亮代表我的心",
+                artist="邓丽君",
+            )
+        self.assertEqual([row["source"] for row in result["candidates"]], ["netease", "qq"])
+        self.assertEqual(result["candidates"][0]["provider"], "网易云音乐")
+        self.assertTrue(any("LRCLIB" in error for error in result["errors"]))
+
+    def test_direct_netease_candidate_returns_editable_raw_lyric(self):
+        candidate = Candidate("1847408145", "月亮代表我的心", "邓丽君", 208.8, 0)
+
+        def fake_json(url, **_kwargs):
+            self.assertIn("/lyric?", url)
+            return {
+                "lrc": {
+                    "lyric": "[00:12.42]你问我爱你有多深\n[00:18.38]我爱你有几分\n"
+                }
+            }
+
+        with patch("ktv_pipeline.lyric_providers._get_json", side_effect=fake_json):
+            result = fetch_netease_candidate(candidate)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["lines"], ["你问我爱你有多深", "我爱你有几分"])
+        self.assertIn("[00:12.42]", result["raw"])
+
+    def test_fetch_selected_candidate_uses_requested_provider(self):
+        expected = {
+            "provider": "QQ音乐",
+            "lines": ["你问我爱你有多深"],
+            "raw": "[00:12.42]你问我爱你有多深",
+        }
+        with patch("ktv_pipeline.lyrics.fetch_qq_candidate", return_value=expected) as fetch:
+            result = fetch_lyric_candidate(
+                source="qq",
+                provider_id="003nYgF01aN0yF",
+                title="月亮代表我的心",
+                artist="邓丽君",
+            )
+        self.assertEqual(result["provider"], "QQ音乐")
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.args[0].provider_id, "003nYgF01aN0yF")
 
 
 if __name__ == "__main__":

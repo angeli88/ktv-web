@@ -27,6 +27,7 @@ class Candidate:
     artist: str
     duration: float
     score: float
+    synced: bool | None = None
 
 
 def _timeout() -> float:
@@ -182,123 +183,178 @@ def _rank(candidates: list[Candidate]) -> list[Candidate]:
     return sorted(unique.values(), key=lambda item: item.score, reverse=True)
 
 
-def _netease_candidates(title: str, artist: str, duration: float) -> list[Candidate]:
+def _netease_candidates_for_query(
+    query: str,
+    title: str,
+    artist: str,
+    duration: float,
+    *,
+    min_score: float,
+) -> list[Candidate]:
     base = _base("KTV_NCM_API_URL", os.environ.get("NCM_API_URL") or "http://127.0.0.1:3000")
     candidates = []
-    for query in _queries(title, artist):
-        params = urllib.parse.urlencode(
-            {"keywords": query, "type": "1", "limit": "10"}
+    params = urllib.parse.urlencode({"keywords": query, "type": "1", "limit": "10"})
+    payload = _get_json(f"{base}/cloudsearch?{params}")
+    songs = (payload.get("result") or {}).get("songs") or []
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        row_title = str(song.get("name") or "")
+        artists = song.get("ar") or song.get("artists") or []
+        row_artist = " / ".join(
+            str(item.get("name") or "")
+            for item in artists
+            if isinstance(item, dict) and item.get("name")
         )
-        payload = _get_json(f"{base}/cloudsearch?{params}")
-        songs = (payload.get("result") or {}).get("songs") or []
-        for song in songs:
-            if not isinstance(song, dict):
-                continue
-            row_title = str(song.get("name") or "")
-            artists = song.get("ar") or song.get("artists") or []
-            row_artist = " / ".join(
-                str(item.get("name") or "")
-                for item in artists
-                if isinstance(item, dict) and item.get("name")
-            )
-            try:
-                row_duration = float(song.get("dt") or 0) / 1000
-            except (TypeError, ValueError):
-                row_duration = 0.0
-            score = _candidate_score(
-                title, artist, duration, row_title, row_artist, row_duration
-            )
-            if score >= 6 and song.get("id") is not None:
-                candidates.append(
-                    Candidate(
-                        provider_id=str(song["id"]),
-                        title=row_title,
-                        artist=row_artist,
-                        duration=row_duration,
-                        score=score,
-                    )
+        try:
+            row_duration = float(song.get("dt") or 0) / 1000
+        except (TypeError, ValueError):
+            row_duration = 0.0
+        score = _candidate_score(title, artist, duration, row_title, row_artist, row_duration)
+        if score >= min_score and song.get("id") is not None:
+            candidates.append(
+                Candidate(
+                    provider_id=str(song["id"]),
+                    title=row_title,
+                    artist=row_artist,
+                    duration=row_duration,
+                    score=score,
                 )
+            )
     return _rank(candidates)
 
 
-def fetch_netease(title: str, artist: str, duration: float) -> dict | None:
+def _netease_candidates(title: str, artist: str, duration: float) -> list[Candidate]:
+    candidates = []
+    for query in _queries(title, artist):
+        candidates.extend(
+            _netease_candidates_for_query(
+                query, title, artist, duration, min_score=6
+            )
+        )
+    return _rank(candidates)
+
+
+def search_netease_candidates(
+    keyword: str,
+    *,
+    title: str = "",
+    artist: str = "",
+    duration: float = 0,
+    limit: int = 8,
+) -> list[Candidate]:
+    candidates = _netease_candidates_for_query(
+        keyword,
+        title or keyword,
+        artist,
+        duration,
+        min_score=float("-inf"),
+    )
+    return candidates[: max(1, limit)]
+
+
+def fetch_netease_candidate(candidate: Candidate) -> dict | None:
     base = _base("KTV_NCM_API_URL", os.environ.get("NCM_API_URL") or "http://127.0.0.1:3000")
+    payload = _get_json(
+        f"{base}/lyric?{urllib.parse.urlencode({'id': candidate.provider_id})}"
+    )
+    lrc = payload.get("lrc") or {}
+    raw = str(lrc.get("lyric") or "") if isinstance(lrc, dict) else ""
+    if not raw:
+        translation = payload.get("tlyric") or {}
+        raw = str(translation.get("lyric") or "") if isinstance(translation, dict) else ""
+    lines = _lyrics(raw)
+    if not lines:
+        return None
+    result = _result(
+        lines=lines,
+        provider="网易云音乐",
+        source="netease",
+        candidate=candidate,
+        raw=raw,
+    )
+    result["raw"] = raw
+    return result
+
+
+def fetch_netease(title: str, artist: str, duration: float) -> dict | None:
     candidates = _netease_candidates(title, artist, duration)
     last_error = None
     for candidate in candidates[:5]:
         try:
-            payload = _get_json(
-                f"{base}/lyric?{urllib.parse.urlencode({'id': candidate.provider_id})}"
-            )
+            result = fetch_netease_candidate(candidate)
         except ProviderError as error:
             last_error = error
             continue
-        lrc = payload.get("lrc") or {}
-        raw = str(lrc.get("lyric") or "") if isinstance(lrc, dict) else ""
-        if not raw:
-            translation = payload.get("tlyric") or {}
-            raw = str(translation.get("lyric") or "") if isinstance(translation, dict) else ""
-        lines = _lyrics(raw)
-        if lines:
-            return _result(
-                lines=lines,
-                provider="网易云音乐",
-                source="netease",
-                candidate=candidate,
-                raw=raw,
-            )
+        if result:
+            return result
     if last_error:
         raise ProviderError(f"网易云歌词请求失败：{last_error}") from last_error
     return None
 
 
-def _qq_candidates(title: str, artist: str, duration: float) -> list[Candidate]:
+def _qq_candidates_for_query(
+    query: str,
+    title: str,
+    artist: str,
+    duration: float,
+    *,
+    min_score: float,
+) -> list[Candidate]:
     base = _base("KTV_QQ_API_URL", os.environ.get("QQ_API_URL") or "http://127.0.0.1:8080")
+    candidates = []
+    params = urllib.parse.urlencode(
+        {
+            "keyword": query,
+            "search_type": "0",
+            "num": "10",
+            "page": "1",
+        }
+    )
+    payload = _get_json(f"{base}/search/search_by_type?{params}", retries=3)
+    if payload.get("code") not in (None, 0):
+        raise ProviderError(str(payload.get("msg") or f"code {payload.get('code')}"))
+    songs = (payload.get("data") or {}).get("song") or []
+    for song in songs:
+        if not isinstance(song, dict):
+            continue
+        row_title = str(song.get("name") or song.get("title") or "")
+        singers = song.get("singer") or []
+        row_artist = " / ".join(
+            str(item.get("name") or "")
+            for item in singers
+            if isinstance(item, dict) and item.get("name")
+        )
+        try:
+            row_duration = float(song.get("interval") or 0)
+        except (TypeError, ValueError):
+            row_duration = 0.0
+        score = _candidate_score(
+            title, artist, duration, row_title, row_artist, row_duration
+        )
+        provider_id = song.get("mid") or song.get("id")
+        if score >= min_score and provider_id:
+            candidates.append(
+                Candidate(
+                    provider_id=str(provider_id),
+                    title=row_title,
+                    artist=row_artist,
+                    duration=row_duration,
+                    score=score,
+                )
+            )
+    return _rank(candidates)
+
+
+def _qq_candidates(title: str, artist: str, duration: float) -> list[Candidate]:
     server_candidates = _qq_candidates_via_server(title, artist, duration)
     if server_candidates is not None:
         return _rank(server_candidates)
     candidates = []
     for query in _queries(title, artist):
-        params = urllib.parse.urlencode(
-            {
-                "keyword": query,
-                "search_type": "0",
-                "num": "10",
-                "page": "1",
-            }
+        candidates.extend(
+            _qq_candidates_for_query(query, title, artist, duration, min_score=6)
         )
-        payload = _get_json(f"{base}/search/search_by_type?{params}", retries=3)
-        if payload.get("code") not in (None, 0):
-            raise ProviderError(str(payload.get("msg") or f"code {payload.get('code')}"))
-        songs = (payload.get("data") or {}).get("song") or []
-        for song in songs:
-            if not isinstance(song, dict):
-                continue
-            row_title = str(song.get("name") or song.get("title") or "")
-            singers = song.get("singer") or []
-            row_artist = " / ".join(
-                str(item.get("name") or "")
-                for item in singers
-                if isinstance(item, dict) and item.get("name")
-            )
-            try:
-                row_duration = float(song.get("interval") or 0)
-            except (TypeError, ValueError):
-                row_duration = 0.0
-            score = _candidate_score(
-                title, artist, duration, row_title, row_artist, row_duration
-            )
-            provider_id = song.get("mid") or song.get("id")
-            if score >= 6 and provider_id:
-                candidates.append(
-                    Candidate(
-                        provider_id=str(provider_id),
-                        title=row_title,
-                        artist=row_artist,
-                        duration=row_duration,
-                        score=score,
-                    )
-                )
     return _rank(candidates)
 
 
@@ -310,83 +366,129 @@ def _server_base() -> str | None:
     return f"http://127.0.0.1:{port}" if port else None
 
 
-def _qq_candidates_via_server(
-    title: str, artist: str, duration: float
+def _qq_candidates_via_server_query(
+    query: str,
+    title: str,
+    artist: str,
+    duration: float,
+    *,
+    min_score: float = float("-inf"),
 ) -> list[Candidate] | None:
-    """Use the local Node bridge for QQ search so its cookie/429 gate is shared."""
     base = _server_base()
     if not base:
         return None
     candidates = []
-    for query in _queries(title, artist):
-        params = urllib.parse.urlencode({"sources": "qq", "keyword": query})
+    params = urllib.parse.urlencode({"sources": "qq", "keyword": query})
+    try:
+        payload = _get_json(f"{base}/api/music/search?{params}", timeout=25)
+    except ProviderError:
+        return None
+    tracks = payload.get("tracks") or []
+    for track in tracks:
+        if not isinstance(track, dict):
+            continue
+        row_title = str(track.get("title") or "")
+        row_artist = str(track.get("artist") or "")
         try:
-            payload = _get_json(f"{base}/api/music/search?{params}", timeout=25)
-        except ProviderError:
-            return None
-        tracks = payload.get("tracks") or []
-        for track in tracks:
-            if not isinstance(track, dict):
-                continue
-            row_title = str(track.get("title") or "")
-            row_artist = str(track.get("artist") or "")
-            try:
-                row_duration = float(track.get("duration") or 0)
-            except (TypeError, ValueError):
-                row_duration = 0.0
-            provider_id = track.get("qqId") or track.get("songid")
-            score = _candidate_score(
-                title, artist, duration, row_title, row_artist, row_duration
-            )
-            if score >= 6 and provider_id:
-                candidates.append(
-                    Candidate(
-                        provider_id=str(provider_id),
-                        title=row_title,
-                        artist=row_artist,
-                        duration=row_duration,
-                        score=score,
-                    )
+            row_duration = float(track.get("duration") or 0)
+        except (TypeError, ValueError):
+            row_duration = 0.0
+        provider_id = track.get("qqId") or track.get("songid")
+        score = _candidate_score(title, artist, duration, row_title, row_artist, row_duration)
+        if score >= min_score and provider_id:
+            candidates.append(
+                Candidate(
+                    provider_id=str(provider_id),
+                    title=row_title,
+                    artist=row_artist,
+                    duration=row_duration,
+                    score=score,
                 )
+            )
     return candidates
 
 
-def fetch_qq(title: str, artist: str, duration: float) -> dict | None:
+def _qq_candidates_via_server(
+    title: str, artist: str, duration: float
+) -> list[Candidate] | None:
+    """Use the local Node bridge for QQ search so its cookie/429 gate is shared."""
+    candidates = []
+    for query in _queries(title, artist):
+        rows = _qq_candidates_via_server_query(
+            query, title, artist, duration, min_score=6
+        )
+        if rows is None:
+            return None
+        candidates.extend(rows)
+    return candidates
+
+
+def search_qq_candidates(
+    keyword: str,
+    *,
+    title: str = "",
+    artist: str = "",
+    duration: float = 0,
+    limit: int = 8,
+) -> list[Candidate]:
+    candidates = _qq_candidates_via_server_query(
+        keyword, title or keyword, artist, duration
+    )
+    if candidates is None:
+        candidates = _qq_candidates_for_query(
+            keyword,
+            title or keyword,
+            artist,
+            duration,
+            min_score=float("-inf"),
+        )
+    return _rank(candidates)[: max(1, limit)]
+
+
+def fetch_qq_candidate(candidate: Candidate) -> dict | None:
     base = _base("KTV_QQ_API_URL", os.environ.get("QQ_API_URL") or "http://127.0.0.1:8080")
+    payload = _get_json(
+        f"{base}/song/{urllib.parse.quote(candidate.provider_id)}/lyric",
+        retries=3,
+    )
+    data = payload.get("data") or {}
+    if not isinstance(data, dict) or payload.get("code") not in (None, 0):
+        return None
+    raw = str(data.get("lyric") or "")
+    if not raw:
+        return None
+    if data.get("crypt") == 1:
+        try:
+            from .qq_qrc import decrypt_qq_qrc
+
+            raw = decrypt_qq_qrc(raw)
+        except Exception as error:
+            raise ProviderError(f"QQ 歌词解密失败：{error}") from error
+    lines = _lyrics(raw)
+    if not lines:
+        return None
+    result = _result(
+        lines=lines,
+        provider="QQ音乐",
+        source="qq",
+        candidate=candidate,
+        raw=raw,
+    )
+    result["raw"] = raw
+    return result
+
+
+def fetch_qq(title: str, artist: str, duration: float) -> dict | None:
     candidates = _qq_candidates(title, artist, duration)
     last_error = None
     for candidate in candidates[:5]:
         try:
-            payload = _get_json(
-                f"{base}/song/{urllib.parse.quote(candidate.provider_id)}/lyric",
-                retries=3,
-            )
+            result = fetch_qq_candidate(candidate)
         except ProviderError as error:
             last_error = error
             continue
-        data = payload.get("data") or {}
-        if not isinstance(data, dict) or payload.get("code") not in (None, 0):
-            continue
-        raw = str(data.get("lyric") or "")
-        if not raw:
-            continue
-        if data.get("crypt") == 1:
-            try:
-                from .qq_qrc import decrypt_qq_qrc
-
-                raw = decrypt_qq_qrc(raw)
-            except Exception as error:
-                last_error = ProviderError(f"QQ 歌词解密失败：{error}")
-                continue
-        lines = _lyrics(raw)
-        if lines:
-            return _result(
-                lines=lines,
-                provider="QQ音乐",
-                source="qq",
-                candidate=candidate,
-                raw=raw,
-            )
+        if result:
+            return result
     if last_error:
         raise ProviderError(f"QQ 音乐歌词请求失败：{last_error}") from last_error
     return None

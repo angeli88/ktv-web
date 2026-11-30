@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { publishLocalTrack } from './localLibrary.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.KTV_DATA_DIR || path.join(__dirname, 'data/ktv-jobs'));
@@ -28,6 +29,7 @@ const STAGE_LABELS = {
 
 const pending = [];
 const running = new Map();
+const LYRIC_SOURCES = new Set(['netease', 'qq', 'lrclib']);
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -74,6 +76,85 @@ function validUrl(raw) {
   }
 }
 
+function cleanDuration(value) {
+  const duration = Number(value);
+  return Number.isFinite(duration) && duration > 0 ? duration : 0;
+}
+
+function parseJsonOutput(text) {
+  const output = String(text || '').trim();
+  if (!output) return null;
+  try {
+    return JSON.parse(output);
+  } catch {
+    for (const line of output.split(/\r?\n/).reverse()) {
+      try {
+        return JSON.parse(line);
+      } catch {
+        // Keep looking for the final JSON line.
+      }
+    }
+  }
+  return null;
+}
+
+function runPipelineJson(args, { timeoutMs = 60_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PYTHON, args, {
+      cwd: PIPELINE_DIR,
+      env: {
+        ...process.env,
+        PYTHONPATH: PIPELINE_DIR,
+        PYTHONUNBUFFERED: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      callback(value);
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(reject, new Error('歌词服务响应超时，请稍后重试'));
+    }, timeoutMs);
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.length > 2_000_000) child.kill('SIGKILL');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (error) => {
+      finish(reject, new Error(`无法启动歌词服务：${error.message}`));
+    });
+    child.on('close', (code) => {
+      const payload = parseJsonOutput(stdout);
+      if (payload?.error) {
+        finish(reject, new Error(String(payload.error)));
+        return;
+      }
+      if (code !== 0) {
+        const detail = String(stderr || stdout || '').trim();
+        finish(reject, new Error(detail || `歌词服务异常退出（code ${code}）`));
+        return;
+      }
+      if (!payload) {
+        finish(reject, new Error('歌词服务返回了无法解析的结果'));
+        return;
+      }
+      finish(resolve, payload);
+    });
+  });
+}
+
 function publicJob(job) {
   if (!job) return null;
   const files = {};
@@ -112,6 +193,112 @@ export function listKtvJobs(limit = 20) {
 
 export function getKtvJob(id) {
   return publicJob(readJob(String(id || '')));
+}
+
+export function deleteKtvJob(id) {
+  const key = String(id || '');
+  const job = readJob(key);
+  if (!job) return false;
+  if (job.status === 'running') {
+    const error = new Error('任务正在处理，无法删除');
+    error.status = 409;
+    throw error;
+  }
+  const queued = pending.indexOf(key);
+  if (queued >= 0) pending.splice(queued, 1);
+  const dir = path.resolve(jobDir(key));
+  const root = path.resolve(DATA_DIR);
+  if (!dir.startsWith(`${root}${path.sep}`)) {
+    const error = new Error('无效的任务路径');
+    error.status = 400;
+    throw error;
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  return true;
+}
+
+export function publishKtvJob(id) {
+  const key = String(id || '');
+  const job = readJob(key);
+  if (!job) {
+    const error = new Error('任务不存在');
+    error.status = 404;
+    throw error;
+  }
+  if (job.status !== 'completed') {
+    const error = new Error('任务尚未完成，无法入库');
+    error.status = 409;
+    throw error;
+  }
+  const video = resolveKtvVideo(key);
+  if (!video) {
+    const error = new Error('成片文件不存在');
+    error.status = 409;
+    throw error;
+  }
+  const title =
+    cleanText(job.song?.title || job.request?.title || '', 120) || '未命名 KTV';
+  const artist = cleanText(job.song?.artist || job.request?.artist || '', 80);
+  const local = publishLocalTrack({ title, artist, videoPath: video });
+  job.local = { ...local, publishedAt: Date.now() };
+  writeJob(key, job);
+  return publicJob(job);
+}
+
+export async function searchKtvLyrics(input = {}) {
+  const keyword = cleanText(input.keyword, 200);
+  const title = cleanText(input.title, 200);
+  const artist = cleanText(input.artist, 200);
+  if (!keyword && !title && !artist) {
+    const error = new Error('请先填写歌名、歌手或搜索关键词');
+    error.status = 400;
+    throw error;
+  }
+  const payload = await runPipelineJson([
+    '-m',
+    'ktv_pipeline.lyrics_tool',
+    'search',
+    '--keyword',
+    keyword,
+    '--title',
+    title,
+    '--artist',
+    artist,
+    '--duration',
+    String(cleanDuration(input.duration)),
+  ]);
+  return {
+    keyword: String(payload.keyword || keyword || `${title} ${artist}`.trim()),
+    candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
+    errors: Array.isArray(payload.errors) ? payload.errors.map(String) : [],
+  };
+}
+
+export async function fetchKtvLyric(input = {}) {
+  const source = cleanText(input.source, 20).toLowerCase();
+  const providerId = cleanText(input.providerId, 200);
+  if (!LYRIC_SOURCES.has(source) || !providerId) {
+    const error = new Error('歌词候选参数无效');
+    error.status = 400;
+    throw error;
+  }
+  const payload = await runPipelineJson([
+    '-m',
+    'ktv_pipeline.lyrics_tool',
+    'fetch',
+    '--source',
+    source,
+    '--provider-id',
+    providerId,
+    '--title',
+    cleanText(input.title, 200),
+    '--artist',
+    cleanText(input.artist, 200),
+    '--duration',
+    String(cleanDuration(input.duration)),
+  ]);
+  if (!payload.lyric) throw new Error('这个候选没有可用歌词');
+  return payload.lyric;
 }
 
 export function createKtvJob(input = {}) {

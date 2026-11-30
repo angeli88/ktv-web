@@ -2,11 +2,21 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   createKtvJob,
+  deleteKtvJob,
+  fetchKtvLyric,
   fetchKtvHealth,
   fetchKtvJob,
   fetchKtvJobs,
+  publishKtvJob,
+  searchKtvLyrics,
 } from '../lib/ktvApi';
-import type { KtvHealth, KtvJob, KtvStageStatus } from '../types';
+import type {
+  KtvHealth,
+  KtvJob,
+  KtvLyricCandidate,
+  KtvSelectedLyric,
+  KtvStageStatus,
+} from '../types';
 import './Studio.css';
 
 const LANGUAGES = [
@@ -25,6 +35,12 @@ function formatDate(timestamp?: number | null) {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatDuration(seconds?: number | null) {
+  if (!seconds || !Number.isFinite(seconds)) return '';
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function statusText(status: KtvStageStatus) {
@@ -48,11 +64,23 @@ export function Studio() {
   const [language, setLanguage] = useState('auto');
   const [lyrics, setLyrics] = useState('');
   const [showLyrics, setShowLyrics] = useState(false);
+  const [lyricKeyword, setLyricKeyword] = useState('');
+  const [lyricCandidates, setLyricCandidates] = useState<KtvLyricCandidate[]>([]);
+  const [lyricErrors, setLyricErrors] = useState<string[]>([]);
+  const [lyricSearching, setLyricSearching] = useState(false);
+  const [lyricLoadingKey, setLyricLoadingKey] = useState('');
+  const [selectedLyric, setSelectedLyric] = useState<{
+    candidate: KtvLyricCandidate;
+    lyric: KtvSelectedLyric;
+  } | null>(null);
+  const [lyricNotice, setLyricNotice] = useState('');
   const [job, setJob] = useState<KtvJob | null>(null);
   const [jobs, setJobs] = useState<KtvJob[]>([]);
   const [health, setHealth] = useState<KtvHealth | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [action, setAction] = useState<{ id: string; kind: 'publish' | 'delete' } | null>(null);
+  const [historyNote, setHistoryNote] = useState('');
   const pollTimer = useRef(0);
   const resultRef = useRef<HTMLElement | null>(null);
 
@@ -106,6 +134,12 @@ export function Studio() {
     const seconds = Math.max(0, Math.round((end - job.startedAt) / 1000));
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   }, [job?.startedAt, job?.finishedAt, job?.updatedAt]);
+  const selectedLyricOriginal = selectedLyric
+    ? selectedLyric.lyric.raw?.trim() || selectedLyric.lyric.lines.join('\n').trim()
+    : '';
+  const selectedLyricEdited = Boolean(
+    selectedLyric && lyrics.trim() !== selectedLyricOriginal,
+  );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -143,7 +177,115 @@ export function Studio() {
     setLanguage(item.request?.language || 'auto');
     setLyrics(item.request?.lyrics || '');
     setShowLyrics(Boolean(item.request?.lyrics));
+    setLyricKeyword(
+      [item.request?.title, item.request?.artist].filter(Boolean).join(' '),
+    );
+    setLyricCandidates([]);
+    setLyricErrors([]);
+    setLyricNotice('');
+    setSelectedLyric(null);
     revealResult();
+  };
+
+  const toggleLyricsPanel = () => {
+    const next = !showLyrics;
+    setShowLyrics(next);
+    if (next && !lyricKeyword.trim()) {
+      setLyricKeyword([title, artist].filter(Boolean).join(' '));
+    }
+  };
+
+  const searchLyrics = async () => {
+    const query = lyricKeyword.trim() || [title, artist].filter(Boolean).join(' ');
+    if (!query) {
+      setLyricErrors(['请先填写歌名、歌手或搜索关键词']);
+      return;
+    }
+    setLyricSearching(true);
+    setLyricErrors([]);
+    setLyricNotice('');
+    try {
+      const result = await searchKtvLyrics({
+        keyword: query,
+        title,
+        artist,
+      });
+      setLyricKeyword(result.keyword || query);
+      setLyricCandidates(result.candidates);
+      setLyricErrors(result.errors);
+      if (!result.candidates.length && !result.errors.length) {
+        setLyricNotice('没有找到歌词候选，请换个关键词再试。');
+      }
+    } catch (e) {
+      setLyricErrors([e instanceof Error ? e.message : '搜索歌词失败']);
+    } finally {
+      setLyricSearching(false);
+    }
+  };
+
+  const chooseLyric = async (candidate: KtvLyricCandidate) => {
+    setLyricLoadingKey(candidate.key);
+    setLyricErrors([]);
+    setLyricNotice('');
+    try {
+      const lyric = await fetchKtvLyric(candidate);
+      setSelectedLyric({ candidate, lyric });
+      setLyrics(lyric.raw?.trim() || lyric.lines.join('\n'));
+      if (!title.trim() && lyric.trackName) setTitle(lyric.trackName);
+      if (!artist.trim() && lyric.artistName) setArtist(lyric.artistName);
+      setLyricNotice(`已选择 ${lyric.provider} 版本，可以在下方继续修改。`);
+    } catch (e) {
+      setLyricErrors([e instanceof Error ? e.message : '加载歌词失败']);
+    } finally {
+      setLyricLoadingKey('');
+    }
+  };
+
+  const clearSelectedLyrics = () => {
+    setLyrics('');
+    setSelectedLyric(null);
+    setLyricNotice('已清空歌词，提交时将重新自动匹配。');
+  };
+
+  const publishJobToLibrary = async (item: KtvJob) => {
+    setAction({ id: item.id, kind: 'publish' });
+    setHistoryNote('');
+    try {
+      const updated = await publishKtvJob(item.id);
+      setJobs((previous) => previous.map((row) => (row.id === updated.id ? updated : row)));
+      setJob((previous) => (previous?.id === updated.id ? updated : previous));
+      const name = updated.local?.name || updated.song?.title || updated.request?.title || '';
+      setHistoryNote(
+        `${updated.local?.replaced ? '已覆盖曲库同名曲目：' : '已入库：'}${name}`,
+      );
+    } catch (e) {
+      setHistoryNote(e instanceof Error ? e.message : '提交到本地曲库失败');
+    } finally {
+      setAction(null);
+    }
+  };
+
+  const removeJob = async (item: KtvJob) => {
+    const label = item.song?.title || item.request?.title || item.id;
+    if (
+      !window.confirm(
+        `删除「${label}」及其下载、分离、成片等全部资源？\n已入库到 LOCAL 曲库的副本不会被删除。`,
+      )
+    ) {
+      return;
+    }
+    setAction({ id: item.id, kind: 'delete' });
+    setHistoryNote('');
+    try {
+      await deleteKtvJob(item.id);
+      setJobs((previous) => previous.filter((row) => row.id !== item.id));
+      if (job?.id === item.id) setJob(null);
+      setHistoryNote(`已删除：${label}`);
+    } catch (e) {
+      setHistoryNote(e instanceof Error ? e.message : '删除任务失败');
+    } finally {
+      setAction(null);
+    }
   };
 
   return (
@@ -219,24 +361,124 @@ export function Studio() {
               <button
                 type="button"
                 className={`studio-lyrics-toggle ${showLyrics ? 'is-open' : ''}`}
-                onClick={() => setShowLyrics((value) => !value)}
+                onClick={toggleLyricsPanel}
               >
-                <span>手工歌词</span>
-                <small>{showLyrics ? '收起' : '留空则优先网易云/QQ'}</small>
+                <span>搜索 / 编辑歌词</span>
+                <small>{showLyrics ? '收起' : '可选版本，也可直接修改'}</small>
               </button>
             </div>
 
             {showLyrics && (
-              <label className="studio-field">
-                <span>歌词 / LRC</span>
-                <textarea
-                  value={lyrics}
-                  onChange={(e) => setLyrics(e.target.value)}
-                  placeholder={'留空时依次从 网易云音乐、QQ音乐、LRCLIB 查找。\n也可以粘贴该视频实际演唱版本的纯文本或 LRC。'}
-                  rows={8}
-                />
-                <small>手工歌词只用于对齐，不会改写原词。</small>
-              </label>
+              <div className="studio-lyrics-panel">
+                <div className="studio-lyric-search-row">
+                  <label className="studio-field">
+                    <span>搜索歌词版本</span>
+                    <input
+                      type="search"
+                      value={lyricKeyword}
+                      onChange={(e) => setLyricKeyword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void searchLyrics();
+                        }
+                      }}
+                      placeholder="歌名 歌手，例如：月亮代表我的心 邓丽君"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="studio-lyric-search-button"
+                    disabled={lyricSearching}
+                    onClick={() => void searchLyrics()}
+                  >
+                    {lyricSearching ? '搜索中…' : '搜索歌词'}
+                  </button>
+                </div>
+                <p className="studio-lyric-hint">
+                  先选择要使用的版本，再检查并修改歌词；不选择且留空时仍会自动匹配。
+                </p>
+
+                {lyricErrors.length > 0 && (
+                  <div className="studio-lyric-errors">
+                    {lyricErrors.map((message) => (
+                      <span key={message}>{message}</span>
+                    ))}
+                  </div>
+                )}
+                {lyricNotice && <p className="studio-lyric-notice">{lyricNotice}</p>}
+
+                {lyricCandidates.length > 0 && (
+                  <ul className="studio-lyric-candidates">
+                    {lyricCandidates.map((candidate) => {
+                      const isSelected = selectedLyric?.candidate.key === candidate.key;
+                      const isLoading = lyricLoadingKey === candidate.key;
+                      return (
+                        <li key={candidate.key}>
+                          <button
+                            type="button"
+                            className={`studio-lyric-candidate ${isSelected ? 'is-selected' : ''}`}
+                            disabled={Boolean(lyricLoadingKey)}
+                            onClick={() => void chooseLyric(candidate)}
+                          >
+                            <span className="studio-lyric-provider">{candidate.provider}</span>
+                            <span className="studio-lyric-candidate-copy">
+                              <strong>{candidate.title || '未命名歌词'}</strong>
+                              <small>
+                                {candidate.artist || '未知歌手'}
+                                {candidate.duration
+                                  ? ` · ${formatDuration(candidate.duration)}`
+                                  : ''}
+                                {candidate.synced ? ' · LRC' : ''}
+                              </small>
+                            </span>
+                            <span className="studio-lyric-candidate-use">
+                              {isLoading ? '加载中…' : isSelected ? '已选择' : '使用'}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {selectedLyric && (
+                  <div className="studio-lyric-selected">
+                    <div>
+                      <strong>
+                        {selectedLyric.lyric.provider} ·{' '}
+                        {selectedLyric.lyric.trackName ||
+                          selectedLyric.candidate.title}
+                      </strong>
+                      <span>
+                        {selectedLyric.lyric.artistName ||
+                          selectedLyric.candidate.artist ||
+                          '未知歌手'}
+                        {selectedLyric.lyric.synced ? ' · 含时间轴' : ' · 纯文本'}
+                        {selectedLyricEdited ? ' · 已编辑' : ''}
+                      </span>
+                    </div>
+                    <button type="button" onClick={clearSelectedLyrics}>
+                      清空重选
+                    </button>
+                  </div>
+                )}
+
+                <label className="studio-field studio-lyrics-editor">
+                  <span>歌词 / LRC（可编辑）</span>
+                  <textarea
+                    value={lyrics}
+                    onChange={(e) => setLyrics(e.target.value)}
+                    placeholder={
+                      '选择上方候选后会自动填入，也可以直接粘贴或输入该视频实际演唱版本的歌词。\n支持纯文本或 LRC。'
+                    }
+                    rows={10}
+                  />
+                  <small>
+                    提交时会以这里的内容做 Qwen 逐字对齐，不会改写原视频和原歌词文件。
+                  </small>
+                </label>
+              </div>
             )}
 
             {error && <p className="studio-error">{error}</p>}
@@ -392,6 +634,37 @@ export function Studio() {
                   </div>
                 </div>
               )}
+
+              <div className="studio-manage">
+                {job.status === 'completed' && job.files?.video && (
+                  <button
+                    type="button"
+                    className="studio-manage-primary"
+                    disabled={Boolean(action)}
+                    onClick={() => void publishJobToLibrary(job)}
+                  >
+                    {action?.id === job.id && action.kind === 'publish'
+                      ? '正在入库…'
+                      : job.local
+                        ? '重新入库'
+                        : '提交到 LOCAL 曲库'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="studio-manage-danger"
+                  disabled={Boolean(action) || job.status === 'running'}
+                  onClick={() => void removeJob(job)}
+                >
+                  {action?.id === job.id && action.kind === 'delete' ? '正在删除…' : '删除任务'}
+                </button>
+                {job.local && (
+                  <span className="studio-manage-note" title={job.local.path}>
+                    已入库：{job.local.name}
+                    {job.local.replaced ? '（覆盖同名）' : ''}
+                  </span>
+                )}
+              </div>
             </>
           )}
         </section>
@@ -406,22 +679,52 @@ export function Studio() {
               刷新
             </button>
           </div>
+          {historyNote && <p className="studio-history-note">{historyNote}</p>}
           {jobs.length === 0 ? (
             <p className="studio-history-empty">还没有制作记录</p>
           ) : (
             <ul className="studio-history-list">
               {jobs.map((item) => (
-                <li key={item.id}>
-                  <button type="button" onClick={() => openJob(item)}>
+                <li key={item.id} className="studio-history-item">
+                  <button
+                    type="button"
+                    className="studio-history-open"
+                    onClick={() => openJob(item)}
+                  >
                     <span className={`studio-history-status is-${item.status}`} />
                     <span className="studio-history-copy">
                       <strong>{item.song?.title || item.request?.title || item.url}</strong>
                       <small>
                         {formatDate(item.createdAt)} · {item.stageLabel || item.status}
+                        {item.local ? ' · LOCAL' : ''}
                       </small>
                     </span>
                     <span className="studio-history-arrow">→</span>
                   </button>
+                  <div className="studio-history-actions">
+                    {item.status === 'completed' && item.files?.video && (
+                      <button
+                        type="button"
+                        className="studio-history-action"
+                        disabled={Boolean(action)}
+                        onClick={() => void publishJobToLibrary(item)}
+                      >
+                        {action?.id === item.id && action.kind === 'publish'
+                          ? '入库中…'
+                          : item.local
+                            ? '重新入库'
+                            : '入库'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="studio-history-action is-danger"
+                      disabled={Boolean(action) || item.status === 'running'}
+                      onClick={() => void removeJob(item)}
+                    >
+                      {action?.id === item.id && action.kind === 'delete' ? '删除中…' : '删除'}
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
