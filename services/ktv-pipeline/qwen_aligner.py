@@ -254,8 +254,6 @@ def main() -> int:
         attn_implementation="sdpa",
         **model_kwargs(model_path),
     )
-    # Keep the raw prediction; anomalous timestamps are corrected and reported below.
-    model.aligner_processor.fix_timestamp = lambda times: times.tolist()
     model.aligner_processor.encode_timestamp = encode_timestamp
 
     wave, rate = load_audio(args.input)

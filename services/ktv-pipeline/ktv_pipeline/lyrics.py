@@ -17,7 +17,7 @@ from .lyric_providers import (
     search_netease_candidates,
     search_qq_candidates,
 )
-from .text import normalize_key, parse_lyrics
+from .text import normalize_key, parse_lyrics, strip_leading_track_header
 
 
 LRCLIB_BASE = os.environ.get("KTV_LRCLIB_URL", "https://lrclib.net").rstrip("/")
@@ -373,5 +373,10 @@ def prepare_lyrics(
         }
     else:
         result = fetch_lyrics(title, artist, duration, sources=sources)
+    result["lines"] = strip_leading_track_header(
+        result["lines"], title=title, artist=artist
+    )
+    if not result["lines"]:
+        raise LyricsError("歌词只有歌名或制作信息，没有可对齐的正文")
     output.write_text("\n".join(result["lines"]) + "\n", encoding="utf-8")
     return result

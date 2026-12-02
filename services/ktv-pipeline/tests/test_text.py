@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import unittest
 
-from ktv_pipeline.text import align_lyric_lines, parse_lyrics, tokenize_line
+from ktv_pipeline.text import (
+    align_lyric_lines,
+    parse_lyrics,
+    strip_leading_track_header,
+    tokenize_line,
+)
 
 
 class LyricsParsingTest(unittest.TestCase):
@@ -20,6 +25,31 @@ class LyricsParsingTest(unittest.TestCase):
     def test_lrc_order_and_metadata(self):
         raw = "[ar:歌手]\n[00:12.50]第二句\n[00:02.00]第一句\n"
         self.assertEqual(parse_lyrics(raw), ["第一句", "第二句"])
+
+    def test_extended_credit_lines_and_legal_notice_are_removed(self):
+        raw = """
+重启人生游戏-戴羽彤
+作词 : 学松
+作曲 : 学松
+配唱制作人：任寒冰
+制作人：一寸光年团队
+吉他：楠哈哈
+混音/母带：张鸣利
+音频编辑：张一白
+制作公司&OP：一寸光年
+【未经著作权人许可不得翻唱翻录或使用】
+跟世界请个假
+"""
+        self.assertEqual(parse_lyrics(raw), ["重启人生游戏-戴羽彤", "跟世界请个假"])
+
+    def test_track_header_is_removed_only_at_start(self):
+        lines = ["重启人生游戏-戴羽彤", "跟世界请个假", "重启人生游戏-戴羽彤"]
+        self.assertEqual(
+            strip_leading_track_header(
+                lines, title="重启人生游戏", artist="戴羽彤"
+            ),
+            ["跟世界请个假", "重启人生游戏-戴羽彤"],
+        )
 
     def test_tokenization_preserves_text(self):
         line = "爱你，China！"

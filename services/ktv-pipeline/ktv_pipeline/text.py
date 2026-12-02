@@ -30,12 +30,23 @@ SECTION_RE = re.compile(
     r"主歌|副歌|前奏|间奏|間奏|尾奏|桥段|橋段)\s*\d*\s*\]$",
     re.I,
 )
+CREDIT_LABELS = (
+    "作词|作詞|词|詞|作曲|曲|编曲|編曲|制作人|製作人|配唱制作人|配唱製作人|"
+    "监制|監製|出品人|出品|发行|發行|op|sp|"
+    "录音室|錄音室|录音棚|錄音棚|录音|錄音|混音室|母带工作室|母帶工作室|"
+    "混音|母带|母帶|和声|和聲|伴唱|原唱|演唱|配唱|"
+    "吉他|贝斯|貝斯|鼓|键盘|鍵盤|弦乐|弦樂|乐器|樂器|"
+    "音频编辑|音頻編輯|人声编辑|人聲編輯|制作公司|製作公司|"
+    "统筹|統籌|企划|企劃|宣传|宣傳|视觉|視覺|封面|设计|設計|"
+    "lyrics?|composer|arranger|producer|mix(?:ing)?|master(?:ing)?|vocals?"
+)
 CREDIT_RE = re.compile(
-    r"^(?:作词|作詞|词|詞|作曲|曲|编曲|編曲|制作人|製作人|监制|監製|出品|"
-    r"发行|發行|op|sp|"
-    r"录音|錄音|混音|母带|母帶|和声|和聲|伴唱|原唱|演唱|"
-    r"lyrics?\s*(?:by)?|composer|arranger|producer)\s*[:：]",
+    rf"^(?:{CREDIT_LABELS})(?:\s*[/&＆·、]\s*(?:{CREDIT_LABELS}))*\s*[:：]",
     re.I,
+)
+LEGAL_NOTICE_RE = re.compile(
+    r"^[【\[][^】\]]{0,120}(?:著作权|著作權|版权|版權|许可|許可|授权|授權|翻唱|翻录|翻錄)"
+    r"[^】\]]{0,120}[】\]]$"
 )
 
 
@@ -74,6 +85,38 @@ def normalize_key(value: str) -> str:
     )
 
 
+def strip_leading_track_header(
+    lines: list[str], *, title: str = "", artist: str = ""
+) -> list[str]:
+    """Remove leading song title/artist headers without touching later lyrics."""
+    title_key = normalize_key(title)
+    artist_key = normalize_key(artist)
+    if not title_key and not artist_key:
+        return list(lines)
+
+    header_keys = {key for key in (title_key, artist_key) if key}
+    if title_key and artist_key:
+        header_keys.update((title_key + artist_key, artist_key + title_key))
+
+    result = list(lines)
+    while result:
+        key = normalize_key(result[0])
+        is_header = key in header_keys
+        if not is_header and title_key and artist_key:
+            for first, second in ((title_key, artist_key), (artist_key, title_key)):
+                if (
+                    key.startswith(first)
+                    and key.endswith(second)
+                    and len(key) <= len(first) + len(second) + 8
+                ):
+                    is_header = True
+                    break
+        if not is_header:
+            break
+        result.pop(0)
+    return result
+
+
 def detect_language(text: str) -> str:
     if re.search(r"[\u3040-\u30ff]", text):
         return "ja"
@@ -101,6 +144,8 @@ def parse_lyrics(raw: str, *, include_inline_credit: bool = False) -> list[str]:
         if not content or SECTION_RE.match(content):
             continue
         if not include_inline_credit and CREDIT_RE.match(content):
+            continue
+        if LEGAL_NOTICE_RE.match(content):
             continue
         if times:
             parsed.extend((instant, content) for instant in times)

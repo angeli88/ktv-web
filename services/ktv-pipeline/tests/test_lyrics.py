@@ -186,6 +186,30 @@ class ProviderOrderTest(unittest.TestCase):
         self.assertEqual(result["lines"], ["你问我爱你有多深", "我爱你有几分"])
         netease.assert_not_called()
 
+    def test_manual_lyrics_drop_track_header_and_credits(self):
+        raw = """
+重启人生游戏-戴羽彤
+作词 : 学松
+作曲 : 学松
+配唱制作人：任寒冰
+吉他：楠哈哈
+混音/母带：张鸣利
+音频编辑：张一白
+制作公司&OP：一寸光年
+【未经著作权人许可不得翻唱翻录或使用】
+跟世界请个假
+从人间蒸个发
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = prepare_lyrics(
+                title="重启人生游戏",
+                artist="戴羽彤",
+                duration=215.157,
+                raw=raw,
+                output=Path(directory) / "lyrics.txt",
+            )
+        self.assertEqual(result["lines"], ["跟世界请个假", "从人间蒸个发"])
+
 
 class LyricSelectionTest(unittest.TestCase):
     def test_search_interleaves_provider_candidates_and_reports_partial_errors(self):
