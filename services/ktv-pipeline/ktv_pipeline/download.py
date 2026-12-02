@@ -131,6 +131,29 @@ def _merge_streams(video: Path, audio: Path | None, output: Path) -> None:
         )
 
 
+def stage_local_video(source_path: str, work: Path) -> dict:
+    source = Path(str(source_path or "")).expanduser()
+    if not source.is_file():
+        raise DownloadError(f"本地曲库视频不存在或不可读：{source_path or '未提供路径'}")
+    work.mkdir(parents=True, exist_ok=True)
+    target = work / "source.mp4"
+    try:
+        shutil.copy2(source, target)
+    except OSError as error:
+        raise DownloadError(f"读取本地曲库视频失败：{error}") from error
+    if not target.is_file() or target.stat().st_size < 4096:
+        raise DownloadError("本地曲库视频为空或不是有效媒体")
+    return {
+        "source": target,
+        "title": source.stem,
+        "artist": "",
+        "cover": None,
+        "duration": 0,
+        "provider": "local",
+        "providerId": source.name,
+    }
+
+
 def download_bilibili(bvid: str, work: Path) -> dict:
     info = _bili_get("/video/info", {"bvid": bvid})
     play = _bili_get(
@@ -221,7 +244,9 @@ def download_ytdlp(url: str, work: Path) -> dict:
     }
 
 
-def download_video(url: str, work: Path) -> dict:
+def download_video(url: str, work: Path, *, local_path: str | None = None) -> dict:
+    if local_path:
+        return stage_local_video(local_path, work)
     bvid = resolve_bvid(url)
     if bvid:
         return download_bilibili(bvid, work)

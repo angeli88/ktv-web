@@ -83,7 +83,9 @@ export async function publishKtvJob(id: string): Promise<KtvJob> {
 }
 
 export async function createKtvJob(input: {
-  url: string;
+  source?: 'url' | 'local';
+  url?: string;
+  localId?: number;
   title?: string;
   artist?: string;
   lyrics?: string;

@@ -10,12 +10,14 @@ import {
   publishKtvJob,
   searchKtvLyrics,
 } from '../lib/ktvApi';
+import { fetchLocalTracks } from '../lib/musicApi';
 import type {
   KtvHealth,
   KtvJob,
   KtvLyricCandidate,
   KtvSelectedLyric,
   KtvStageStatus,
+  SearchTrack,
 } from '../types';
 import './Studio.css';
 
@@ -58,7 +60,14 @@ function StatusDot({ status }: { status: KtvStageStatus }) {
 
 export function Studio() {
   const [searchParams] = useSearchParams();
+  const [sourceKind, setSourceKind] = useState<'url' | 'local'>('url');
   const [url, setUrl] = useState(() => searchParams.get('url') || '');
+  const [localQuery, setLocalQuery] = useState('');
+  const [localTracks, setLocalTracks] = useState<SearchTrack[]>([]);
+  const [localTotal, setLocalTotal] = useState<number | null>(null);
+  const [localLoading, setLocalLoading] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [selectedLocal, setSelectedLocal] = useState<SearchTrack | null>(null);
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [language, setLanguage] = useState('auto');
@@ -105,6 +114,32 @@ export function Studio() {
   }, []);
 
   useEffect(() => {
+    if (sourceKind !== 'local') return;
+    let cancelled = false;
+    setLocalLoading(true);
+    setLocalError('');
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await fetchLocalTracks(1, localQuery);
+        if (cancelled) return;
+        setLocalTracks(result.tracks);
+        setLocalTotal(result.total ?? null);
+        if (result.error) setLocalError(result.error);
+      } catch (e) {
+        if (!cancelled) {
+          setLocalError(e instanceof Error ? e.message : '加载本地曲库失败');
+        }
+      } finally {
+        if (!cancelled) setLocalLoading(false);
+      }
+    }, localQuery.trim() ? 220 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sourceKind, localQuery]);
+
+  useEffect(() => {
     if (!job || (job.status !== 'queued' && job.status !== 'running')) return;
     let cancelled = false;
     const tick = async () => {
@@ -145,20 +180,37 @@ export function Studio() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError('');
-    if (!url.trim()) {
+    if (sourceKind === 'url' && !url.trim()) {
       setError('请先粘贴视频链接');
+      return;
+    }
+    if (sourceKind === 'local' && !selectedLocal?.localId) {
+      setError('请先从本地曲库选择一个视频');
       return;
     }
     setLoading(true);
     try {
-      const created = await createKtvJob({
-        url,
-        title,
-        artist,
-        lyrics,
-        language,
-        autoPublish,
-      });
+      const created = await createKtvJob(
+        sourceKind === 'local'
+          ? {
+              source: 'local',
+              localId: selectedLocal?.localId,
+              title,
+              artist,
+              lyrics,
+              language,
+              autoPublish,
+            }
+          : {
+              source: 'url',
+              url,
+              title,
+              artist,
+              lyrics,
+              language,
+              autoPublish,
+            },
+      );
       setJob(created);
       setJobs((previous) => [created, ...previous.filter((item) => item.id !== created.id)]);
       revealResult();
@@ -173,7 +225,22 @@ export function Studio() {
     window.clearTimeout(pollTimer.current);
     setJob(item);
     setError('');
-    setUrl(item.url);
+    const isLocal = item.sourceKind === 'local' || item.sourceLocalId != null;
+    setSourceKind(isLocal ? 'local' : 'url');
+    if (isLocal) {
+      setSelectedLocal({
+        uid: `local-${item.sourceLocalId}`,
+        source: 'local',
+        localId: item.sourceLocalId || undefined,
+        localName: item.sourceName || undefined,
+        title: item.request?.title || item.song?.title || '',
+        artist: item.request?.artist || item.song?.artist || '',
+      });
+      setLocalQuery(item.sourceName || '');
+    } else {
+      setSelectedLocal(null);
+      setUrl(item.url);
+    }
     setTitle(item.request?.title || '');
     setArtist(item.request?.artist || '');
     setLanguage(item.request?.language || 'auto');
@@ -321,17 +388,121 @@ export function Studio() {
           </div>
 
           <form className="studio-form" onSubmit={submit}>
-            <label className="studio-field">
-              <span>视频链接</span>
-              <input
-                type="url"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://www.bilibili.com/video/BV..."
-                autoComplete="off"
-              />
-              <small>内置 B 站/BV 下载；安装 yt-dlp 后也可处理 YouTube 等链接。</small>
-            </label>
+            <div className="studio-source-switch" role="group" aria-label="视频来源">
+              <button
+                type="button"
+                className={sourceKind === 'url' ? 'is-active' : ''}
+                onClick={() => {
+                  setSourceKind('url');
+                  setError('');
+                }}
+              >
+                <strong>B站 / 在线视频</strong>
+                <small>粘贴链接下载</small>
+              </button>
+              <button
+                type="button"
+                className={sourceKind === 'local' ? 'is-active' : ''}
+                onClick={() => {
+                  setSourceKind('local');
+                  setError('');
+                }}
+              >
+                <strong>本地曲库</strong>
+                <small>直接使用已入库视频</small>
+              </button>
+            </div>
+
+            {sourceKind === 'url' ? (
+              <label className="studio-field">
+                <span>视频链接</span>
+                <input
+                  type="url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://www.bilibili.com/video/BV..."
+                  autoComplete="off"
+                />
+                <small>内置 B 站/BV 下载；安装 yt-dlp 后也可处理 YouTube 等链接。</small>
+              </label>
+            ) : (
+              <div className="studio-local-source">
+                <label className="studio-field">
+                  <span>搜索本地曲库</span>
+                  <input
+                    type="search"
+                    value={localQuery}
+                    onChange={(e) => setLocalQuery(e.target.value)}
+                    placeholder="歌名、歌手或文件名"
+                    autoComplete="off"
+                  />
+                  <small>
+                    曲库共 {localTotal ?? localTracks.length} 个视频，列表显示最近 20 个；
+                    可搜索定位，选择后会自动填入歌名与歌手。
+                  </small>
+                </label>
+
+                {selectedLocal && (
+                  <div className="studio-local-selected">
+                    <div>
+                      <strong>{selectedLocal.localName || selectedLocal.title}</strong>
+                      <span>
+                        {selectedLocal.artist || '未识别歌手'}
+                        {selectedLocal.title ? ` · ${selectedLocal.title}` : ''}
+                      </span>
+                    </div>
+                    <button type="button" onClick={() => setSelectedLocal(null)}>
+                      取消选择
+                    </button>
+                  </div>
+                )}
+
+                {localError && <p className="studio-local-error">{localError}</p>}
+                {localLoading ? (
+                  <p className="studio-local-empty">正在读取本地曲库…</p>
+                ) : localTracks.length === 0 ? (
+                  <p className="studio-local-empty">
+                    {localQuery.trim()
+                      ? '没有找到匹配的曲库视频，换个关键词试试。'
+                      : '本地曲库还没有视频，请先到曲库管理导入。'}
+                  </p>
+                ) : (
+                  <ul className="studio-local-list">
+                    {localTracks.map((track) => (
+                      <li key={track.uid}>
+                        <button
+                          type="button"
+                          className={
+                            selectedLocal?.localId === track.localId ? 'is-selected' : ''
+                          }
+                          onClick={() => {
+                            setSelectedLocal(track);
+                            setTitle(track.title || '');
+                            setArtist(track.artist || '');
+                          }}
+                        >
+                          <span className="studio-local-index">
+                            {String(track.displayIndex || '').padStart(2, '0')}
+                          </span>
+                          <span className="studio-local-copy">
+                            <strong>{track.localName || track.title}</strong>
+                            <small>
+                              {track.artist || '未识别歌手'}
+                              {track.title && track.title !== track.localName
+                                ? ` · ${track.title}`
+                                : ''}
+                            </small>
+                          </span>
+                          <span className="studio-local-use">
+                            {selectedLocal?.localId === track.localId ? '已选择' : '使用'}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             <div className="studio-grid-two">
               <label className="studio-field">
@@ -516,6 +687,7 @@ export function Studio() {
               <div className="studio-health-checks">
                 <span className={health.checks.ffmpeg ? 'ok' : 'bad'}>ffmpeg</span>
                 <span className={health.checks.bilibiliBridge ? 'ok' : 'bad'}>B站解析</span>
+                <span className={health.checks.localLibrary ? 'ok' : 'bad'}>本地曲库</span>
                 <span className={health.checks.pipelinePython ? 'ok' : 'bad'}>Python</span>
                 <span className={health.checks.audioSeparator ? 'ok' : 'bad'}>人声分离</span>
                 {health.aligner === 'whisper' ? (
@@ -534,9 +706,9 @@ export function Studio() {
             <div className="studio-empty">
               <span className="studio-empty-mark">♪</span>
               <h2>成片会出现在这里</h2>
-              <p>提交后会依次完成下载、人声分离、歌词对齐和逐字渲染。</p>
+              <p>提交后会依次完成视频准备、人声分离、歌词对齐和逐字渲染。</p>
               <div className="studio-flow">
-                <span>01 下载</span>
+                <span>01 准备视频</span>
                 <span>02 分离</span>
                 <span>03 对齐</span>
                 <span>04 渲染</span>
@@ -558,6 +730,9 @@ export function Studio() {
                         : job.status === 'completed'
                           ? '未填写歌手'
                           : '正在识别歌曲信息')}
+                    {job.sourceKind === 'local' && job.sourceName
+                      ? ` · 本地曲库 ${job.sourceName}`
+                      : ''}
                   </span>
                 </div>
                 <span className={`studio-status is-${job.status}`}>
@@ -713,9 +888,15 @@ export function Studio() {
                   >
                     <span className={`studio-history-status is-${item.status}`} />
                     <span className="studio-history-copy">
-                      <strong>{item.song?.title || item.request?.title || item.url}</strong>
+                      <strong>
+                        {item.song?.title ||
+                          item.request?.title ||
+                          item.sourceName ||
+                          item.url}
+                      </strong>
                       <small>
                         {formatDate(item.createdAt)} · {item.stageLabel || item.status}
+                        {item.sourceKind === 'local' ? ' · 本地曲库' : ''}
                         {item.local ? ' · LOCAL' : ''}
                       </small>
                     </span>

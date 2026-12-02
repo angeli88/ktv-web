@@ -112,6 +112,9 @@ export interface KtvJob {
   id: string;
   url: string;
   mode?: 'ktv' | 'import';
+  sourceKind?: 'url' | 'local';
+  sourceLocalId?: number | null;
+  sourceName?: string | null;
   autoPublish?: boolean;
   status: KtvJobStatus;
   stage: string;
@@ -179,6 +182,7 @@ export interface KtvHealth {
     ffprobe: boolean;
     bilibiliBridge: boolean;
     pipelinePython: boolean;
+    localLibrary?: boolean;
     assFilter?: boolean;
     qwenAligner?: boolean;
     fasterWhisper?: boolean;

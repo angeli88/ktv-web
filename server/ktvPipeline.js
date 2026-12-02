@@ -3,7 +3,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { publishLocalTrack } from './localLibrary.js';
+import {
+  getLocalSongById,
+  localLibraryHealth,
+  publishLocalTrack,
+} from './localLibrary.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.KTV_DATA_DIR || path.join(__dirname, 'data/ktv-jobs'));
@@ -29,6 +33,10 @@ const STAGE_LABELS = {
 const IMPORT_STAGE_LABELS = {
   download: '下载视频',
   done: '完成',
+};
+const LOCAL_STAGE_LABELS = {
+  ...STAGE_LABELS,
+  download: '读取本地视频',
 };
 
 const pending = [];
@@ -161,6 +169,7 @@ function runPipelineJson(args, { timeoutMs = 60_000 } = {}) {
 
 function publicJob(job) {
   if (!job) return null;
+  const { sourcePath, ...visible } = job;
   const files = {};
   for (const [key, relative] of Object.entries(job.artifacts || {})) {
     if (!relative) continue;
@@ -177,9 +186,9 @@ function publicJob(job) {
     }
   }
   return {
-    ...job,
+    ...visible,
     files,
-    stageLabel: STAGE_LABELS[job.stage] || job.stage,
+    stageLabel: job.stageLabels?.[job.stage] || STAGE_LABELS[job.stage] || job.stage,
   };
 }
 
@@ -206,6 +215,22 @@ function findActiveJobByUrl(url) {
     const job = readJob(entry.name);
     if (
       job?.url === url &&
+      (job.status === 'queued' || job.status === 'running')
+    ) {
+      return job;
+    }
+  }
+  return null;
+}
+
+function findActiveJobByLocalId(localId) {
+  ensureDir(DATA_DIR);
+  for (const entry of fs.readdirSync(DATA_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const job = readJob(entry.name);
+    if (
+      job?.sourceKind === 'local' &&
+      Number(job.sourceLocalId) === localId &&
       (job.status === 'queued' || job.status === 'running')
     ) {
       return job;
@@ -340,12 +365,6 @@ export async function fetchKtvLyric(input = {}) {
 }
 
 export function createKtvJob(input = {}) {
-  const url = cleanText(input.url, 2048);
-  if (!validUrl(url)) {
-    const error = new Error('请输入有效的视频链接');
-    error.status = 400;
-    throw error;
-  }
   const requestedMode = cleanText(input.mode, 20).toLowerCase();
   if (requestedMode && requestedMode !== 'ktv' && requestedMode !== 'import') {
     const error = new Error('不支持的任务类型');
@@ -353,6 +372,51 @@ export function createKtvJob(input = {}) {
     throw error;
   }
   const mode = requestedMode === 'import' ? 'import' : 'ktv';
+  const requestedSource = cleanText(input.source, 12).toLowerCase();
+  if (requestedSource && requestedSource !== 'url' && requestedSource !== 'local') {
+    const error = new Error('不支持的视频来源');
+    error.status = 400;
+    throw error;
+  }
+  const hasLocalId = input.localId != null && String(input.localId).trim() !== '';
+  const useLocal = requestedSource === 'local' || (requestedSource !== 'url' && hasLocalId);
+  let url = '';
+  let localTrack = null;
+  let localFiles = null;
+  if (useLocal) {
+    if (mode === 'import') {
+      const error = new Error('本地曲库视频已经在曲库中，无需再次入库');
+      error.status = 400;
+      throw error;
+    }
+    const localId = Number(input.localId);
+    if (!Number.isInteger(localId) || localId <= 0) {
+      const error = new Error('请选择有效的本地曲库视频');
+      error.status = 400;
+      throw error;
+    }
+    try {
+      ({ track: localTrack, files: localFiles } = getLocalSongById(localId));
+    } catch {
+      const error = new Error('本地曲库视频不存在或已被删除');
+      error.status = 404;
+      throw error;
+    }
+    const active = findActiveJobByLocalId(localId);
+    if (active) {
+      const error = new Error('这个本地曲库视频已经在制作队列中');
+      error.status = 409;
+      throw error;
+    }
+    url = `local://library/${localId}`;
+  } else {
+    url = cleanText(input.url, 2048);
+    if (!validUrl(url)) {
+      const error = new Error('请输入有效的视频链接');
+      error.status = 400;
+      throw error;
+    }
+  }
   if (mode === 'import') {
     const active = findActiveJobByUrl(url);
     if (active) {
@@ -364,15 +428,26 @@ export function createKtvJob(input = {}) {
   const lyrics = cleanText(input.lyrics, 50000);
   const id = makeId();
   const now = Date.now();
-  const stageLabels = mode === 'import' ? IMPORT_STAGE_LABELS : STAGE_LABELS;
+  const stageLabels =
+    mode === 'import'
+      ? IMPORT_STAGE_LABELS
+      : useLocal
+        ? LOCAL_STAGE_LABELS
+        : STAGE_LABELS;
+  const title = cleanText(input.title, 200) || cleanText(localTrack?.title, 200);
+  const artist = cleanText(input.artist, 200) || cleanText(localTrack?.artist, 80);
   const job = {
     id,
     url,
     mode,
+    sourceKind: useLocal ? 'local' : 'url',
+    sourceLocalId: useLocal ? Number(input.localId) : null,
+    sourceName: useLocal ? localTrack?.localName || '' : null,
+    sourcePath: useLocal ? localFiles?.video || null : null,
     autoPublish: mode === 'import' ? true : Boolean(input.autoPublish),
     status: 'queued',
     stage: 'download',
-    stageLabel: STAGE_LABELS.download,
+    stageLabel: stageLabels.download,
     progress: 0,
     message: mode === 'import' ? '等待下载…' : '等待处理…',
     createdAt: now,
@@ -380,11 +455,12 @@ export function createKtvJob(input = {}) {
     startedAt: null,
     finishedAt: null,
     request: {
-      title: cleanText(input.title, 200),
-      artist: cleanText(input.artist, 200),
+      title,
+      artist,
       language: cleanText(input.language, 20) || 'auto',
       lyrics: lyrics || null,
     },
+    stageLabels,
     stages: Object.entries(stageLabels)
       .filter(([key]) => key !== 'done')
       .map(([key, label]) => ({
@@ -548,6 +624,7 @@ export async function getKtvHealth() {
   const useQwen = !['whisper', 'asr'].includes(aligner);
   const ytdlpCommand = process.env.KTV_YTDLP || 'yt-dlp';
   const ytdlp = commandExists(ytdlpCommand);
+  const localLibrary = localLibraryHealth().ok;
   const checks = {
     ffmpeg: Boolean(localChecks.ffmpeg),
     ffprobe: Boolean(localChecks.ffprobe),
@@ -558,6 +635,7 @@ export async function getKtvHealth() {
     pipelinePython: Boolean(local.available),
     bilibiliBridge,
     ytdlp,
+    localLibrary,
   };
   const alignerReady = useQwen ? checks.qwenAligner : checks.fasterWhisper;
   const localReady =
@@ -567,7 +645,7 @@ export async function getKtvHealth() {
     alignerReady &&
     checks.audioSeparator &&
     checks.pipelinePython;
-  const sourceReady = checks.bilibiliBridge || checks.ytdlp;
+  const sourceReady = checks.bilibiliBridge || checks.ytdlp || checks.localLibrary;
   let hint = null;
   if (!checks.pipelinePython) {
     hint = local.detail || '未找到可用的 KTV Python 环境，请运行 npm run ktv:setup 或设置 KTV_PYTHON';
@@ -582,7 +660,7 @@ export async function getKtvHealth() {
     ].filter(Boolean);
     hint = `Python 环境缺少 ${missing.join(' 和 ')}，请运行 npm run ktv:setup`;
   } else if (!sourceReady) {
-    hint = 'B 站解析服务未启动；如只处理其他来源，请安装 yt-dlp';
+    hint = 'B 站解析服务未启动，本地曲库也不可用；请检查曲库目录或安装 yt-dlp';
   }
   const value = {
     ok: localReady && sourceReady,
@@ -597,6 +675,7 @@ export async function getKtvHealth() {
       pipelinePython: checks.pipelinePython,
       bilibiliBridge: checks.bilibiliBridge,
       ytdlp: checks.ytdlp,
+      localLibrary: checks.localLibrary,
     },
     python: PYTHON,
     venv: path.isAbsolute(PYTHON) && fs.existsSync(PYTHON),

@@ -290,10 +290,22 @@ def run_job(job_path: Path) -> int:
     writer.update(status="running", startedAt=job.get("startedAt") or now_ms())
     request = job.get("request") or {}
     import_only = str(job.get("mode") or "").strip().lower() == "import"
+    local_source = str(job.get("sourceKind") or "").strip().lower() == "local"
 
     try:
-        writer.begin("download", "正在解析并下载视频…")
-        media = download_video(str(job["url"]), work / "download")
+        if local_source:
+            writer.begin("download", "正在读取本地曲库视频…")
+            source_path = str(job.get("sourcePath") or "").strip()
+            if not source_path:
+                raise StageError("download", "本地曲库视频路径缺失，请重新选择视频提交")
+            media = download_video(
+                str(job.get("url") or ""),
+                work / "download",
+                local_path=source_path,
+            )
+        else:
+            writer.begin("download", "正在解析并下载视频…")
+            media = download_video(str(job["url"]), work / "download")
         metadata = probe_video(media["source"])
         info = {
             "title": str(request.get("title") or media.get("title") or "KTV"),
@@ -306,7 +318,9 @@ def run_job(job_path: Path) -> int:
         if not import_only and metadata["duration"] > float(os.environ.get("KTV_MAX_DURATION", "900")):
             raise StageError("download", "视频超过 15 分钟，暂不处理")
         writer.update(song=info)
-        writer.finish("download", f"{metadata['width']}×{metadata['height']} · {metadata['duration']:.1f}s")
+        source_label = "本地曲库" if local_source else ""
+        size_label = f"{metadata['width']}×{metadata['height']} · {metadata['duration']:.1f}s"
+        writer.finish("download", f"{source_label} · {size_label}".strip(" ·"))
 
         if import_only:
             target = output / "source.mp4"
