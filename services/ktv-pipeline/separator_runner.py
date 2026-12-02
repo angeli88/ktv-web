@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -40,6 +41,9 @@ def main() -> int:
         ) from error
 
     args.output.mkdir(parents=True, exist_ok=True)
+    model_dir = os.environ.get("AUDIO_SEPARATOR_MODEL_DIR")
+    if model_dir:
+        Path(model_dir).mkdir(parents=True, exist_ok=True)
     separator = Separator(output_format="WAV", output_dir=str(args.output))
     separator.load_model(model_filename=args.model)
     outputs = separator.separate(str(args.input))

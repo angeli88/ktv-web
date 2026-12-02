@@ -599,7 +599,7 @@ export async function getKtvHealth() {
       ytdlp: checks.ytdlp,
     },
     python: PYTHON,
-    venv: fs.existsSync(VENV_PYTHON),
+    venv: path.isAbsolute(PYTHON) && fs.existsSync(PYTHON),
     aligner: useQwen ? 'qwen' : 'whisper',
     pipelineDir: PIPELINE_DIR,
     qwenModel: process.env.KTV_QWEN_MODEL || 'Qwen/Qwen3-ForcedAligner-0.6B',
