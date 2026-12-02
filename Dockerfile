@@ -42,6 +42,27 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         -c /tmp/ktv-constraints.txt -r /tmp/ktv-requirements.txt; \
     fi
 
+RUN set -eux; \
+    if [ "$INSTALL_KTV_PIPELINE" = "1" ]; then \
+      apt-get update; \
+      apt-get install -y --no-install-recommends curl; \
+      rm -rf /var/lib/apt/lists/*; \
+      font_dir=/usr/local/share/fonts/source-han-sans; \
+      font_commit=6c709ca72d3d7c46ab42ebecc1a26e7d69595a37; \
+      mkdir -p "$font_dir"; \
+      curl -fsSL --retry 3 \
+        -o "$font_dir/SourceHanSansSC-Regular.otf" \
+        "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/$font_commit/OTF/SimplifiedChinese/SourceHanSansSC-Regular.otf"; \
+      curl -fsSL --retry 3 \
+        -o "$font_dir/SourceHanSansSC-Bold.otf" \
+        "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/$font_commit/OTF/SimplifiedChinese/SourceHanSansSC-Bold.otf"; \
+      printf '%s  %s\n' \
+        "f1d8611151880c6c336aabeac4640ef434fa13cbfbf1ffe82d0a71b2a5637256" "$font_dir/SourceHanSansSC-Regular.otf" \
+        "df2b90f5bcc6d01dfc964cec5f6d535d6b6aebd26ed7fd79a9c1b3f2112fcb6b" "$font_dir/SourceHanSansSC-Bold.otf" \
+        | sha256sum -c -; \
+      fc-cache -f "$font_dir"; \
+    fi
+
 COPY server/ ./server/
 COPY --from=client-build /app/client/dist ./client/dist
 # 制作流水线源码；模型会在首次制作时下载到挂载的模型缓存卷。
@@ -54,7 +75,7 @@ ENV PORT=5173
 ENV QQ_PYTHON=python3
 ENV QQ_PYTHONPATH=/app/qqmusic_api
 ENV KTV_PYTHON=/opt/ktv-venv/bin/python
-ENV KTV_FONT_NAME="Noto Sans CJK SC"
+ENV KTV_FONT_NAME="Source Han Sans SC"
 ENV HF_HOME=/data/ktv-models/huggingface
 ENV AUDIO_SEPARATOR_MODEL_DIR=/data/ktv-models/audio-separator
 ENV TORCH_HOME=/data/ktv-models/torch
