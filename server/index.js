@@ -1,9 +1,11 @@
 import {
   deleteLocalTrack,
+  listLocalArtists,
   localLibraryHealth,
   renameLocalTrack,
   resolveLocalMediaPath,
   searchLocal,
+  updateLocalTrackArtist,
 } from './localLibrary.js';
 import express from 'express';
 import { createServer } from 'http';
@@ -652,11 +654,20 @@ app.get('/api/local/health', (_req, res) => {
   res.json(localLibraryHealth());
 });
 
+app.get('/api/local/artists', (_req, res) => {
+  try {
+    res.json(listLocalArtists());
+  } catch (e) {
+    res.status(502).json({ error: String(e?.message || e) });
+  }
+});
+
 app.get('/api/local/search', (req, res) => {
   try {
     const q = String(req.query.q || req.query.keyword || '');
+    const artist = String(req.query.artist || '');
     const page = Number(req.query.page || 1);
-    res.json(searchLocal(q, page));
+    res.json(searchLocal(q, page, artist));
   } catch (e) {
     res.status(502).json({ error: String(e?.message || e) });
   }
@@ -665,6 +676,19 @@ app.get('/api/local/search', (req, res) => {
 app.patch('/api/local/tracks/:id', (req, res) => {
   try {
     res.json(renameLocalTrack(req.params.id, req.body?.name));
+  } catch (e) {
+    res.status(e?.status || 400).json({ error: String(e?.message || e) });
+  }
+});
+
+app.patch('/api/local/tracks/:id/artist', (req, res) => {
+  try {
+    res.json(
+      updateLocalTrackArtist(req.params.id, {
+        artist: req.body?.artist,
+        reset: Boolean(req.body?.reset),
+      }),
+    );
   } catch (e) {
     res.status(e?.status || 400).json({ error: String(e?.message || e) });
   }

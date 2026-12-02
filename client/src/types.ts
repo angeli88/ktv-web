@@ -6,6 +6,7 @@ export interface SearchTrack {
   songid?: string;
   title: string;
   artist: string;
+  artistCustomized?: boolean;
   album?: string;
   cover?: string | null;
   keyword?: string;
@@ -69,6 +70,7 @@ export interface ArtistItem {
   cover?: string | null;
   source: MusicSource;
   mid?: string;
+  trackCount?: number;
 }
 
 export interface PlaylistItem {

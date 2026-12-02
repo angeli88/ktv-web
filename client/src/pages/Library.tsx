@@ -3,10 +3,12 @@ import { Link } from 'react-router-dom';
 import { createKtvJob, fetchKtvJob } from '../lib/ktvApi';
 import {
   deleteLocalTrack,
+  fetchLocalArtists,
   fetchLocalTracks,
   renameLocalTrack,
+  updateLocalTrackArtist,
 } from '../lib/musicApi';
-import type { KtvJob, SearchTrack } from '../types';
+import type { ArtistItem, KtvJob, SearchTrack } from '../types';
 import './Library.css';
 
 interface LocalLibraryHealth {
@@ -39,6 +41,9 @@ export function Library() {
   const [activeImport, setActiveImport] = useState<KtvJob | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState('');
+  const [artistEditingId, setArtistEditingId] = useState<number | null>(null);
+  const [artistDraft, setArtistDraft] = useState('');
+  const [artistSuggestions, setArtistSuggestions] = useState<ArtistItem[]>([]);
   const [actionId, setActionId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -50,6 +55,15 @@ export function Library() {
       setHealth(data);
     } catch {
       setHealth(null);
+    }
+  }, []);
+
+  const loadArtists = useCallback(async () => {
+    try {
+      const result = await fetchLocalArtists();
+      setArtistSuggestions(result.artists);
+    } catch {
+      // The main library list can still work if artist indexing is unavailable.
     }
   }, []);
 
@@ -77,8 +91,9 @@ export function Library() {
 
   useEffect(() => {
     void loadHealth();
+    void loadArtists();
     void loadTracks('', 1, false);
-  }, [loadHealth, loadTracks]);
+  }, [loadHealth, loadArtists, loadTracks]);
 
   useEffect(() => {
     const job = activeImport;
@@ -146,10 +161,56 @@ export function Library() {
 
   const beginRename = (track: SearchTrack) => {
     if (track.localId == null) return;
+    setArtistEditingId(null);
     setEditingId(track.localId);
     setEditName(track.localName || track.title);
     setError('');
     setNotice('');
+  };
+
+  const beginArtistEdit = (track: SearchTrack) => {
+    if (track.localId == null) return;
+    setEditingId(null);
+    setArtistEditingId(track.localId);
+    setArtistDraft(track.artist || '');
+    setError('');
+    setNotice('');
+  };
+
+  const saveArtist = async (id: number, reset = false) => {
+    setActionId(id);
+    setError('');
+    setNotice('');
+    try {
+      const updated = await updateLocalTrackArtist(id, {
+        artist: reset ? undefined : artistDraft,
+        reset,
+      });
+      setTracks((previous) =>
+        previous.map((track) =>
+          track.localId === id
+            ? {
+                ...track,
+                artist: updated.artist,
+                artistCustomized: updated.artistCustomized,
+              }
+            : track,
+        ),
+      );
+      setArtistEditingId(null);
+      setNotice(
+        reset
+          ? '已恢复为文件名自动识别'
+          : updated.artist
+            ? `已设置歌手：${updated.artist}`
+            : '已清除这首歌的歌手设置',
+      );
+      void loadArtists();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '设置歌手失败');
+    } finally {
+      setActionId(null);
+    }
   };
 
   const saveRename = async (id: number) => {
@@ -177,6 +238,7 @@ export function Library() {
       );
       setEditingId(null);
       setNotice(`已改名为：${updated.name}`);
+      void loadArtists();
     } catch (e) {
       setError(e instanceof Error ? e.message : '修改文件名失败');
     } finally {
@@ -197,6 +259,7 @@ export function Library() {
       setTotal((previous) => (previous == null ? previous : Math.max(0, previous - 1)));
       setNotice(`已删除：${deleted.name || label}`);
       void loadHealth();
+      void loadArtists();
     } catch (e) {
       setError(e instanceof Error ? e.message : '删除视频失败');
     } finally {
@@ -232,10 +295,10 @@ export function Library() {
         <section className="library-hero">
           <div>
             <p className="library-eyebrow">LOCAL VIDEO LIBRARY</p>
-            <h1>B站视频入库与文件管理</h1>
+            <h1>B站视频入库、歌手与文件管理</h1>
             <p>
               链接导入会下载带声音的原视频并直接登记到本地曲库，不制作逐字字幕。
-              收藏夹可在点歌页逐条入库。
+              收藏夹可在点歌页逐条入库；曲库视频可单独设置歌手，并同步到点歌页的歌手索引。
             </p>
           </div>
           <div className={`library-health ${health?.ok ? 'is-ok' : 'is-bad'}`}>
@@ -271,7 +334,7 @@ export function Library() {
             </button>
           </form>
           <p className="library-hint">
-            逐条入库：点歌页 → B站 → 收藏夹，在视频右侧点「入库」。下载完成后自动进入曲库。
+            逐条入库：点歌页选择 B站，切换收藏夹 Tab 后在视频右侧点「入库」。可用「配置」筛选要展示的收藏夹。
           </p>
 
           {activeImport && (
@@ -312,6 +375,14 @@ export function Library() {
             </form>
           </div>
 
+          <datalist id="library-artist-options">
+            {artistSuggestions.map((artist) => (
+              <option key={artist.id} value={artist.name}>
+                {artist.trackCount != null ? `${artist.trackCount} 首` : undefined}
+              </option>
+            ))}
+          </datalist>
+
           {loading ? (
             <p className="library-empty">加载中…</p>
           ) : tracks.length === 0 ? (
@@ -321,9 +392,13 @@ export function Library() {
               {tracks.map((track) => {
                 const id = track.localId;
                 const editing = id != null && editingId === id;
+                const artistEditing = id != null && artistEditingId === id;
                 const busy = id != null && actionId === id;
                 return (
-                  <li className="library-row" key={track.uid}>
+                  <li
+                    className={`library-row ${artistEditing ? 'is-artist-editing' : ''}`}
+                    key={track.uid}
+                  >
                     <div className="library-row-copy">
                       {editing ? (
                         <input
@@ -345,6 +420,7 @@ export function Library() {
                       )}
                       <span>
                         {track.artist || '未识别歌手'}
+                        {track.artistCustomized ? '（自定义）' : ''}
                         {track.title && track.title !== track.localName ? ` · ${track.title}` : ''}
                       </span>
                       <small>LOCAL #{id ?? '—'}</small>
@@ -387,6 +463,14 @@ export function Library() {
                             type="button"
                             className="library-secondary-action"
                             disabled={busy}
+                            onClick={() => beginArtistEdit(track)}
+                          >
+                            歌手
+                          </button>
+                          <button
+                            type="button"
+                            className="library-secondary-action"
+                            disabled={busy}
                             onClick={() => beginRename(track)}
                           >
                             改名
@@ -402,6 +486,59 @@ export function Library() {
                         </>
                       )}
                     </div>
+                    {artistEditing && id != null && (
+                      <div className="library-artist-editor">
+                        <label>
+                          <span>歌手</span>
+                          <input
+                            list="library-artist-options"
+                            value={artistDraft}
+                            onChange={(event) => setArtistDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                void saveArtist(id);
+                              }
+                              if (event.key === 'Escape') setArtistEditingId(null);
+                            }}
+                            placeholder="输入歌手，多个用「、」分隔"
+                            autoFocus
+                            aria-label="歌手"
+                          />
+                        </label>
+                        <div className="library-artist-editor-actions">
+                          <button
+                            type="button"
+                            className="library-primary-action"
+                            disabled={busy}
+                            onClick={() => void saveArtist(id)}
+                          >
+                            {busy ? '保存中…' : '保存'}
+                          </button>
+                          {track.artistCustomized && (
+                            <button
+                              type="button"
+                              className="library-secondary-action"
+                              disabled={busy}
+                              onClick={() => void saveArtist(id, true)}
+                            >
+                              恢复自动
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="library-secondary-action"
+                            disabled={busy}
+                            onClick={() => setArtistEditingId(null)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                        <small>
+                          可直接输入新歌手；清空后保存会归入「未识别歌手」，「恢复自动」会重新按文件名识别。
+                        </small>
+                      </div>
+                    )}
                   </li>
                 );
               })}

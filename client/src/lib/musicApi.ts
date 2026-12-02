@@ -54,11 +54,16 @@ export async function searchTracks(
   };
 }
 
-export async function fetchLocalTracks(page = 1, keyword = ''): Promise<TracksPageResult & { total?: number }> {
+export async function fetchLocalTracks(
+  page = 1,
+  keyword = '',
+  artist = '',
+): Promise<TracksPageResult & { total?: number }> {
   const params = new URLSearchParams({
     q: keyword.trim(),
     page: String(Math.max(1, page)),
   });
+  if (artist.trim()) params.set('artist', artist.trim());
   const res = await fetch(`/api/local/search?${params}`);
   const json = await parseApiJson<TracksPageResult & { total?: number }>(res, '加载本地曲库失败');
   return {
@@ -67,6 +72,21 @@ export async function fetchLocalTracks(page = 1, keyword = ''): Promise<TracksPa
     page: typeof json.page === 'number' ? json.page : page,
     total: typeof json.total === 'number' ? json.total : undefined,
     error: typeof json.error === 'string' ? json.error : undefined,
+  };
+}
+
+export async function fetchLocalArtists(): Promise<{
+  artists: ArtistItem[];
+  total: number;
+}> {
+  const res = await fetch('/api/local/artists');
+  const json = await parseApiJson<{ artists?: ArtistItem[]; total?: number }>(
+    res,
+    '加载本地歌手失败',
+  );
+  return {
+    artists: Array.isArray(json.artists) ? json.artists : [],
+    total: typeof json.total === 'number' ? json.total : 0,
   };
 }
 
@@ -80,6 +100,24 @@ export async function renameLocalTrack(
     body: JSON.stringify({ name }),
   });
   return parseApiJson(res, '修改文件名失败');
+}
+
+export async function updateLocalTrackArtist(
+  id: number,
+  input: { artist?: string; reset?: boolean },
+): Promise<{
+  id: number;
+  name: string;
+  title: string;
+  artist: string;
+  artistCustomized: boolean;
+}> {
+  const res = await fetch(`/api/local/tracks/${encodeURIComponent(id)}/artist`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return parseApiJson(res, '设置歌手失败');
 }
 
 export async function deleteLocalTrack(

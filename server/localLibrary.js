@@ -1,13 +1,18 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'url';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = process.env.LOCAL_KTV_PATH || '/Users/li/KTV';
 const PAGE_SIZE = Math.max(1, Number(process.env.LOCAL_KTV_PAGE_SIZE || 20));
+const DATA_DIR = path.join(__dirname, 'data');
+const ARTIST_OVERRIDE_FILE = path.join(DATA_DIR, 'local-artist-overrides.json');
 
 let dbCache = { root: '', db: null, mtimeMs: 0 };
-let catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+let catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, artistMtimeMs: 0, tracks: [] };
 let singerCache = { path: '', mtimeMs: 0, names: [] };
+let artistOverrideCache = { path: '', mtimeMs: -1, values: {} };
 
 const DEFAULT_SINGER_CSV =
   process.env.LOCAL_SINGER_CSV || '/Users/li/Code/github/karaoke/static/file/singer_.csv';
@@ -106,6 +111,53 @@ function matchSingers(filename) {
   return found;
 }
 
+function loadArtistOverrides() {
+  if (!fs.existsSync(ARTIST_OVERRIDE_FILE)) {
+    artistOverrideCache = { path: ARTIST_OVERRIDE_FILE, mtimeMs: 0, values: {} };
+    return artistOverrideCache.values;
+  }
+  const stat = fs.statSync(ARTIST_OVERRIDE_FILE);
+  if (
+    artistOverrideCache.path === ARTIST_OVERRIDE_FILE &&
+    artistOverrideCache.mtimeMs === stat.mtimeMs
+  ) {
+    return artistOverrideCache.values;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ARTIST_OVERRIDE_FILE, 'utf8'));
+    artistOverrideCache = {
+      path: ARTIST_OVERRIDE_FILE,
+      mtimeMs: stat.mtimeMs,
+      values: parsed && typeof parsed === 'object' ? parsed : {},
+    };
+  } catch {
+    artistOverrideCache = { path: ARTIST_OVERRIDE_FILE, mtimeMs: stat.mtimeMs, values: {} };
+  }
+  return artistOverrideCache.values;
+}
+
+function writeArtistOverrides(values) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temporary = `${ARTIST_OVERRIDE_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(values, null, 2), 'utf8');
+  fs.renameSync(temporary, ARTIST_OVERRIDE_FILE);
+  const stat = fs.statSync(ARTIST_OVERRIDE_FILE);
+  artistOverrideCache = {
+    path: ARTIST_OVERRIDE_FILE,
+    mtimeMs: stat.mtimeMs,
+    values,
+  };
+  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, artistMtimeMs: 0, tracks: [] };
+}
+
+function removeArtistOverride(id) {
+  const overrides = { ...loadArtistOverrides() };
+  const key = String(id);
+  if (!(key in overrides)) return;
+  delete overrides[key];
+  writeArtistOverrides(overrides);
+}
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -143,15 +195,17 @@ function invalidateCaches() {
     }
   }
   dbCache = { root: '', db: null, mtimeMs: 0 };
-  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, tracks: [] };
+  catalogCache = { root: '', mtimeMs: 0, singerMtimeMs: 0, artistMtimeMs: 0, tracks: [] };
 }
 
-function mapRow(row, root, index = 0) {
+function mapRow(row, root, index = 0, overrides = loadArtistOverrides()) {
   const name = String(row.name || '');
   const artists = matchSingers(name);
+  const override = overrides[String(row.id)];
+  const autoArtist = artists.join('、');
   const parsed = {
     title: artists.length ? titleFromName(name, artists) : name,
-    artist: artists.join('、'),
+    artist: override && typeof override.artist === 'string' ? override.artist : autoArtist,
   };
   const files = mediaPaths(root, name);
   const hasVideo = fs.existsSync(files.video);
@@ -163,6 +217,7 @@ function mapRow(row, root, index = 0) {
     localName: name,
     title: parsed.title,
     artist: parsed.artist,
+    artistCustomized: Boolean(override),
     album: '本地曲库',
     cover: null,
     mediaType: 'video',
@@ -194,21 +249,39 @@ function dedupeTracks(tracks) {
   return kept;
 }
 
+function splitTrackArtists(artist = '') {
+  return [
+    ...new Set(
+      String(artist || '')
+        .split(/[、,，/&]/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 function loadCatalog() {
   const { root, db } = getDb();
   loadSingers();
+  const overrides = loadArtistOverrides();
   const mtimeMs = fs.statSync(dbPathFor(root)).mtimeMs;
   const singerMtimeMs = singerCache.mtimeMs;
-  if (catalogCache.root === root && catalogCache.mtimeMs === mtimeMs && catalogCache.singerMtimeMs === singerMtimeMs) {
+  const artistMtimeMs = artistOverrideCache.mtimeMs;
+  if (
+    catalogCache.root === root &&
+    catalogCache.mtimeMs === mtimeMs &&
+    catalogCache.singerMtimeMs === singerMtimeMs &&
+    catalogCache.artistMtimeMs === artistMtimeMs
+  ) {
     return catalogCache.tracks;
   }
 
   const rows = db.prepare('SELECT id, name FROM files ORDER BY id DESC').all();
   const tracks = rows
-    .map((row, index) => mapRow(row, root, index))
+    .map((row, index) => mapRow(row, root, index, overrides))
     .filter((track) => track.hasVideo);
   const deduped = dedupeTracks(tracks).map((track, index) => ({ ...track, displayIndex: index + 1 }));
-  catalogCache = { root, mtimeMs, singerMtimeMs, tracks: deduped };
+  catalogCache = { root, mtimeMs, singerMtimeMs, artistMtimeMs, tracks: deduped };
   return deduped;
 }
 
@@ -226,14 +299,59 @@ export function localLibraryHealth() {
   }
 }
 
-export function searchLocal(keyword = '', page = 1) {
+export function listLocalArtists() {
+  const all = loadCatalog();
+  const counts = new Map();
+  let unknownCount = 0;
+  for (const track of all) {
+    const artists = splitTrackArtists(track.artist);
+    if (artists.length === 0) {
+      unknownCount += 1;
+      continue;
+    }
+    for (const artist of artists) {
+      counts.set(artist, (counts.get(artist) || 0) + 1);
+    }
+  }
+  const artists = [...counts.entries()]
+    .map(([name, trackCount]) => ({
+      id: name,
+      name,
+      source: 'local',
+      trackCount,
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+  if (unknownCount > 0) {
+    artists.push({
+      id: '__unknown__',
+      name: '未识别歌手',
+      source: 'local',
+      trackCount: unknownCount,
+    });
+  }
+  return { artists, total: all.length };
+}
+
+export function searchLocal(keyword = '', page = 1, artist = '') {
   const all = loadCatalog();
   const pg = Math.max(1, Number(page) || 1);
   const offset = (pg - 1) * PAGE_SIZE;
   const kw = String(keyword || '').trim().toLowerCase();
+  const artistKey = String(artist || '').trim();
+  const artistMatched = !artistKey
+    ? all
+    : artistKey === '__unknown__'
+      ? all.filter((track) => splitTrackArtists(track.artist).length === 0)
+      : all.filter((track) =>
+          splitTrackArtists(track.artist).some(
+            (name) => normalizeArtist(name) === normalizeArtist(artistKey),
+          ),
+        );
   const matched = kw
-    ? all.filter((track) => `${track.title} ${track.artist} ${track.localName}`.toLowerCase().includes(kw))
-    : all;
+    ? artistMatched.filter((track) =>
+        `${track.title} ${track.artist} ${track.localName}`.toLowerCase().includes(kw),
+      )
+    : artistMatched;
   const tracks = matched.slice(offset, offset + PAGE_SIZE).map((track, index) => ({
     ...track,
     displayIndex: offset + index + 1,
@@ -291,6 +409,45 @@ function normalizeLibraryName(value) {
     throw new Error('文件名不能超过 60 个字符');
   }
   return name;
+}
+
+function normalizeArtistValue(value) {
+  const names = [
+    ...new Set(
+      String(value || '')
+        .split(/[、,，/&;；]+/)
+        .map((name) => sanitizeLibraryPart(name))
+        .filter(Boolean),
+    ),
+  ];
+  const artist = names.join('、');
+  if ([...artist].length > 120) throw new Error('歌手名称不能超过 120 个字符');
+  return artist;
+}
+
+export function updateLocalTrackArtist(id, { artist = '', reset = false } = {}) {
+  const localId = Number(id);
+  if (!Number.isInteger(localId) || localId <= 0) throw new Error('无效的曲库歌曲 ID');
+  const { root, db } = getDb();
+  const row = db.prepare('SELECT id, name FROM files WHERE id = ?').get(localId);
+  if (!row) {
+    const error = new Error('本地歌曲不存在');
+    error.status = 404;
+    throw error;
+  }
+
+  const overrides = { ...loadArtistOverrides() };
+  const key = String(localId);
+  if (reset) {
+    delete overrides[key];
+  } else {
+    overrides[key] = {
+      artist: normalizeArtistValue(artist),
+      updatedAt: Date.now(),
+    };
+  }
+  writeArtistOverrides(overrides);
+  return mapRow(row, root, 0);
 }
 
 function libraryTrackName(title, artist) {
@@ -495,6 +652,11 @@ export function deleteLocalTrack(id) {
       db.prepare('DELETE FROM files WHERE id = ?').run(localId);
       db.exec('COMMIT');
       changed = true;
+      try {
+        removeArtistOverride(localId);
+      } catch {
+        // The video is already deleted; stale metadata can be cleaned up later.
+      }
     } catch (error) {
       try {
         db.exec('ROLLBACK');

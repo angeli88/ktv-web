@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatTime, useRoom } from '../hooks/useRoom';
 import { createKtvJob } from '../lib/ktvApi';
@@ -10,6 +10,7 @@ import {
   fetchChartList,
   fetchChartTracks,
   fetchLocalTracks,
+  fetchLocalArtists,
   fetchPlaylistList,
   fetchPlaylistTracks,
   searchTracks,
@@ -37,10 +38,33 @@ type OrderPanel =
   | { kind: 'charts' }
   | { kind: 'artists' }
   | { kind: 'playlists'; needLogin: boolean }
-  | { kind: 'favorites'; needLogin: boolean }
+  | { kind: 'artist'; artist: ArtistItem }
+  | { kind: 'playlist'; playlist: PlaylistItem; scope: 'mine' | 'recommended' };
+
+type TrackPanel =
   | { kind: 'artist'; artist: ArtistItem }
   | { kind: 'playlist'; playlist: PlaylistItem; scope: 'mine' | 'recommended' }
   | { kind: 'favorite'; favorite: BiliFavoriteItem };
+
+const FAVORITE_VISIBILITY_KEY = ['ktv', 'mobile', 'bilibili', 'favorites', 'visible'].join(':');
+
+function readFavoriteVisibility(): number[] | null {
+  try {
+    const raw = window.localStorage.getItem(FAVORITE_VISIBILITY_KEY);
+    if (raw == null) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return [
+      ...new Set(
+        parsed
+          .map((id) => Number(id))
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    ];
+  } catch {
+    return null;
+  }
+}
 
 const FEATURED_CHART_RE = /热歌|飙升|新歌|流行|抖音|巅峰/;
 
@@ -225,6 +249,7 @@ export function Mobile() {
   const [artistPage, setArtistPage] = useState(1);
   const [artistHasMore, setArtistHasMore] = useState(false);
   const [artistLoading, setArtistLoading] = useState(false);
+  const [artistQuery, setArtistQuery] = useState('');
   const [minePlaylists, setMinePlaylists] = useState<PlaylistItem[]>([]);
   const [recommendedPlaylists, setRecommendedPlaylists] = useState<PlaylistItem[]>([]);
   const [playlistNeedLogin, setPlaylistNeedLogin] = useState(false);
@@ -232,6 +257,12 @@ export function Mobile() {
   const [biliFavorites, setBiliFavorites] = useState<BiliFavoriteItem[]>([]);
   const [favoriteNeedLogin, setFavoriteNeedLogin] = useState(false);
   const [favoritesLoading, setFavoritesLoading] = useState(false);
+  const [activeFavoriteId, setActiveFavoriteId] = useState<number | null>(null);
+  const [favoriteVisibility, setFavoriteVisibility] = useState<number[] | null>(
+    readFavoriteVisibility,
+  );
+  const [favoriteConfigOpen, setFavoriteConfigOpen] = useState(false);
+  const [favoriteDraft, setFavoriteDraft] = useState<number[]>([]);
   const [panelTracks, setPanelTracks] = useState<SearchTrack[]>([]);
   const [panelLoading, setPanelLoading] = useState(false);
   const [panelLoadingMore, setPanelLoadingMore] = useState(false);
@@ -240,6 +271,7 @@ export function Mobile() {
   const contentRef = useRef<HTMLElement>(null);
   const loadMoreRef = useRef<HTMLLIElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const panelRequestRef = useRef(0);
   const [toast, setToast] = useState('');
   const [showTuning, setShowTuning] = useState(false);
   const [seeking, setSeeking] = useState(false);
@@ -400,20 +432,23 @@ export function Mobile() {
   }, [browseSource, activeChartId, browseHasMore, browseLoading, browseLoadingMore, browsePage, loadBrowseTracks]);
 
   const loadPanelTracks = useCallback(
-    async (panel: OrderPanel, page: number, append: boolean) => {
-      if (panel.kind !== 'artist' && panel.kind !== 'playlist' && panel.kind !== 'favorite') return;
+    async (panel: TrackPanel, page: number, append: boolean) => {
+      const requestId = ++panelRequestRef.current;
       if (page === 1) setPanelLoading(true);
       else setPanelLoadingMore(true);
       try {
         const result =
           panel.kind === 'artist'
-            ? await fetchArtistTracks(panel.artist.source, panel.artist.id, page)
+            ? panel.artist.source === 'local'
+              ? await fetchLocalTracks(page, '', panel.artist.id)
+              : await fetchArtistTracks(panel.artist.source, panel.artist.id, page)
             : panel.kind === 'favorite'
               ? await fetchBiliFavoriteTracks(panel.favorite.id, page)
               : await fetchPlaylistTracks(panel.playlist.source, panel.playlist.id, page, {
                   dirid: panel.playlist.dirid,
                   scope: panel.scope,
                 });
+        if (requestId !== panelRequestRef.current) return;
         if (result.error && page === 1) showToast(result.error);
         setPanelTracks((prev) => {
           if (!append) return result.tracks;
@@ -423,26 +458,27 @@ export function Mobile() {
         setPanelPage(page);
         setPanelHasMore(result.hasMore);
       } catch (e) {
+        if (requestId !== panelRequestRef.current) return;
         showToast(e instanceof Error ? e.message : '加载失败');
       } finally {
-        setPanelLoading(false);
-        setPanelLoadingMore(false);
+        if (requestId === panelRequestRef.current) {
+          setPanelLoading(false);
+          setPanelLoadingMore(false);
+        }
       }
     },
     [],
   );
 
-  const loadPanelMore = useCallback(async () => {
-    if (!orderPanel || panelLoading || panelLoadingMore || !panelHasMore) return;
-    if (orderPanel.kind !== 'artist' && orderPanel.kind !== 'playlist' && orderPanel.kind !== 'favorite') return;
-    await loadPanelTracks(orderPanel, panelPage + 1, true);
-  }, [orderPanel, panelLoading, panelLoadingMore, panelHasMore, panelPage, loadPanelTracks]);
-
   const openArtists = async () => {
     setOrderPanel({ kind: 'artists' });
+    setArtistQuery('');
     setArtistLoading(true);
     try {
-      const { artists: list, hasMore } = await fetchArtistList(browseSource, 1);
+      const { artists: list, hasMore } =
+        browseSource === 'local'
+          ? { artists: (await fetchLocalArtists()).artists, hasMore: false }
+          : await fetchArtistList(browseSource, 1);
       setArtists(list);
       setArtistPage(1);
       setArtistHasMore(hasMore);
@@ -468,31 +504,61 @@ export function Mobile() {
     }
   };
 
-  const openFavorites = async () => {
+  const loadFavorites = useCallback(async () => {
     setFavoritesLoading(true);
     try {
       const { favorites, needLogin } = await fetchBiliFavorites();
       setBiliFavorites(favorites);
       setFavoriteNeedLogin(needLogin);
-      setOrderPanel({ kind: 'favorites', needLogin });
     } catch (e) {
       showToast(e instanceof Error ? e.message : '加载收藏夹失败');
     } finally {
       setFavoritesLoading(false);
     }
-  };
+  }, [showToast]);
 
   const selectFavorite = (favorite: BiliFavoriteItem) => {
-    setOrderPanel({ kind: 'favorite', favorite });
+    setActiveFavoriteId(favorite.id);
     setPanelTracks([]);
     setPanelPage(1);
     setPanelHasMore(false);
+  };
+
+  const openFavoriteConfig = () => {
+    setFavoriteDraft(favoriteVisibility ?? biliFavorites.map((favorite) => favorite.id));
+    setFavoriteConfigOpen(true);
+  };
+
+  const toggleFavoriteDraft = (id: number) => {
+    setFavoriteDraft((prev) =>
+      prev.includes(id) ? prev.filter((favoriteId) => favoriteId !== id) : [...prev, id],
+    );
+  };
+
+  const saveFavoriteConfig = () => {
+    if (favoriteDraft.length === 0) {
+      showToast('请至少选择一个收藏夹');
+      return;
+    }
+    const selected = new Set(favoriteDraft);
+    const visibleIds = biliFavorites
+      .filter((favorite) => selected.has(favorite.id))
+      .map((favorite) => favorite.id);
+    setFavoriteVisibility(visibleIds);
+    try {
+      window.localStorage.setItem(FAVORITE_VISIBILITY_KEY, JSON.stringify(visibleIds));
+    } catch {
+      // localStorage may be unavailable in private browsing mode
+    }
+    setFavoriteConfigOpen(false);
+    showToast('收藏夹显示配置已保存');
   };
 
   const switchBrowseSource = useCallback((source: MusicSource) => {
     setBrowseSource((prev) => {
       if (prev === source) return prev;
       setOrderPanel(null);
+      setFavoriteConfigOpen(false);
       return source;
     });
     searchSourcesRef.current = [source];
@@ -527,6 +593,7 @@ export function Mobile() {
     setPanelTracks([]);
     setPanelPage(1);
     setPanelHasMore(false);
+    contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const selectPlaylist = (playlist: PlaylistItem, scope: 'mine' | 'recommended') => {
@@ -544,10 +611,6 @@ export function Mobile() {
     }
     if (orderPanel.kind === 'playlist') {
       setOrderPanel({ kind: 'playlists', needLogin: playlistNeedLogin });
-      return;
-    }
-    if (orderPanel.kind === 'favorite') {
-      setOrderPanel({ kind: 'favorites', needLogin: favoriteNeedLogin });
       return;
     }
     setOrderPanel(null);
@@ -593,21 +656,62 @@ export function Mobile() {
     loadBrowseTracks(activeChartId, 1, false);
   }, [tab, orderMode, activeChartId, orderPanel, browseSource, charts, loadBrowseTracks]);
 
-  useEffect(() => {
-    if (!orderPanel) return;
-    if (
-      orderPanel.kind === 'artist' ||
-      orderPanel.kind === 'playlist' ||
-      orderPanel.kind === 'favorite'
-    ) {
-      loadPanelTracks(orderPanel, 1, false);
-    }
-  }, [orderPanel, loadPanelTracks]);
+  const visibleFavorites = useMemo(() => {
+    if (!favoriteVisibility) return biliFavorites;
+    return biliFavorites.filter((favorite) => favoriteVisibility.includes(favorite.id));
+  }, [biliFavorites, favoriteVisibility]);
 
-  const isTrackPanel =
-    orderPanel?.kind === 'artist' ||
-    orderPanel?.kind === 'playlist' ||
-    orderPanel?.kind === 'favorite';
+  const activeFavorite =
+    visibleFavorites.find((favorite) => favorite.id === activeFavoriteId) ?? null;
+
+  useEffect(() => {
+    if (tab !== 'order' || browseSource !== 'bilibili' || orderMode !== 'browse') return;
+    void loadFavorites();
+  }, [tab, browseSource, orderMode, loadFavorites]);
+
+  useEffect(() => {
+    setActiveFavoriteId((prev) => {
+      if (prev != null && visibleFavorites.some((favorite) => favorite.id === prev)) return prev;
+      return visibleFavorites[0]?.id ?? null;
+    });
+  }, [visibleFavorites]);
+
+  useEffect(() => {
+    if (tab !== 'order' || browseSource !== 'bilibili') setFavoriteConfigOpen(false);
+  }, [tab, browseSource]);
+
+  const trackPanel = useMemo<TrackPanel | null>(() => {
+    if (orderPanel?.kind === 'artist' || orderPanel?.kind === 'playlist') return orderPanel;
+    if (browseSource === 'bilibili' && orderMode === 'browse' && !orderPanel && activeFavorite) {
+      return { kind: 'favorite', favorite: activeFavorite };
+    }
+    return null;
+  }, [orderPanel, browseSource, orderMode, activeFavorite]);
+
+  const loadPanelMore = useCallback(async () => {
+    if (!trackPanel || panelLoading || panelLoadingMore || !panelHasMore) return;
+    await loadPanelTracks(trackPanel, panelPage + 1, true);
+  }, [trackPanel, panelLoading, panelLoadingMore, panelHasMore, panelPage, loadPanelTracks]);
+
+  useEffect(() => {
+    if (!trackPanel) {
+      panelRequestRef.current += 1;
+      setPanelTracks([]);
+      setPanelLoading(false);
+      setPanelLoadingMore(false);
+      setPanelPage(1);
+      setPanelHasMore(false);
+      return;
+    }
+    setPanelTracks([]);
+    setPanelPage(1);
+    setPanelHasMore(false);
+    loadPanelTracks(trackPanel, 1, false);
+  }, [trackPanel, loadPanelTracks]);
+
+  const isTrackPanel = trackPanel != null;
+  const showTrackList =
+    isTrackPanel || orderMode === 'search' || (!orderPanel && browseSource !== 'bilibili');
   const listHasMore =
     isTrackPanel
       ? panelHasMore
@@ -651,6 +755,10 @@ export function Mobile() {
 
   const featuredCharts = charts.filter((c) => FEATURED_CHART_RE.test(c.name)).slice(0, 8);
   const chartTabs = featuredCharts.length ? featuredCharts : charts.slice(0, 6);
+  const artistNeedle = artistQuery.trim().toLowerCase();
+  const visibleArtists = artistNeedle
+    ? artists.filter((artist) => artist.name.toLowerCase().includes(artistNeedle))
+    : artists;
 
   const renderTrackRows = (tracks: SearchTrack[], showRank = false) =>
     tracks.map((t, idx) => (
@@ -997,23 +1105,82 @@ export function Mobile() {
             {orderMode === 'browse' && !orderPanel && (
               <>
                 {browseSource === 'local' ? (
-                  <p className="local-browse-hint">本地曲库 · 直接点歌播放视频</p>
-                ) : browseSource === 'bilibili' ? (
                   <>
-                    <div className="order-categories">
+                    <div className="local-artist-index-wrap">
                       <button
                         type="button"
-                        className="order-category"
-                        onClick={openFavorites}
-                        disabled={favoritesLoading}
+                        className="local-artist-index"
+                        onClick={openArtists}
+                        disabled={artistLoading}
                       >
-                        <span className="order-category-icon icon-favorite"><Icon name="favorite" size={22} /></span>
-                        <span>收藏夹</span>
+                        <span className="order-category-icon icon-artist">
+                          <Icon name="artist" size={22} />
+                        </span>
+                        <span className="local-artist-index-copy">
+                          <strong>按歌手浏览</strong>
+                          <small>先选择歌手，只看该歌手的本地歌曲</small>
+                        </span>
+                        <span className="local-artist-index-arrow" aria-hidden>
+                          ›
+                        </span>
                       </button>
                     </div>
-                    <p className="local-browse-hint">
-                      登录 B 站后可查看收藏夹，并在每条视频右侧单独入库
-                    </p>
+                    <p className="local-browse-hint">本地曲库 · 也可直接浏览全部歌曲</p>
+                  </>
+                ) : browseSource === 'bilibili' ? (
+                  <>
+                    {favoritesLoading && <p className="list-hint">加载收藏夹…</p>}
+                    {!favoritesLoading && favoriteNeedLogin && (
+                      <p className="playlist-login-hint">
+                        登录 B 站后可查看自己的收藏夹。
+                        <Link to="/settings">去登录</Link>
+                      </p>
+                    )}
+                    {!favoritesLoading && !favoriteNeedLogin && biliFavorites.length === 0 && (
+                      <p className="list-hint">暂无收藏夹</p>
+                    )}
+                    {!favoritesLoading && biliFavorites.length > 0 && (
+                      <div className="favorite-tabs-bar">
+                        <div className="favorite-tabs" role="tablist" aria-label="B站收藏夹">
+                          {visibleFavorites.map((favorite) => (
+                            <button
+                              key={favorite.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={activeFavoriteId === favorite.id}
+                              className={`favorite-tab ${activeFavoriteId === favorite.id ? 'active' : ''}`}
+                              onClick={() => selectFavorite(favorite)}
+                            >
+                              <span className="favorite-tab-title">{favorite.title}</span>
+                              {favorite.mediaCount != null && (
+                                <span className="favorite-tab-count">{favorite.mediaCount}</span>
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className="favorite-tabs-config"
+                          onClick={openFavoriteConfig}
+                          title="配置要展示的收藏夹"
+                          aria-label="配置要展示的收藏夹"
+                        >
+                          <Icon name="tune" size={16} />
+                          <span>配置</span>
+                        </button>
+                      </div>
+                    )}
+                    {!favoritesLoading &&
+                      !favoriteNeedLogin &&
+                      biliFavorites.length > 0 &&
+                      visibleFavorites.length === 0 && (
+                        <p className="favorite-empty-hint">
+                          当前没有勾选要展示的收藏夹。
+                          <button type="button" onClick={openFavoriteConfig}>
+                            去配置
+                          </button>
+                        </p>
+                      )}
                   </>
                 ) : (
                   <>
@@ -1059,48 +1226,13 @@ export function Mobile() {
                 </button>
                 <span className="order-panel-title">
                   {orderPanel.kind === 'charts' && '全部榜单'}
-                  {orderPanel.kind === 'artists' && '歌手列表'}
+                  {orderPanel.kind === 'artists' &&
+                    (browseSource === 'local' ? '本地歌手' : '歌手列表')}
                   {orderPanel.kind === 'playlists' && '歌单'}
-                  {orderPanel.kind === 'favorites' && 'B站收藏夹'}
                   {orderPanel.kind === 'artist' && orderPanel.artist.name}
                   {orderPanel.kind === 'playlist' && orderPanel.playlist.name}
-                  {orderPanel.kind === 'favorite' && orderPanel.favorite.title}
                 </span>
               </div>
-            )}
-
-            {orderPanel?.kind === 'favorites' && (
-              <>
-                {orderPanel.needLogin && (
-                  <p className="playlist-login-hint">
-                    登录 B 站后可查看自己的收藏夹。
-                    <Link to="/settings">去登录</Link>
-                  </p>
-                )}
-                {favoritesLoading && <p className="list-hint">加载中…</p>}
-                {!favoritesLoading && !orderPanel.needLogin && biliFavorites.length === 0 && (
-                  <p className="list-hint">暂无收藏夹</p>
-                )}
-                {!favoritesLoading && (
-                  <ul className="playlist-grid">
-                    {biliFavorites.map((f) => (
-                      <li key={f.id}>
-                        <button type="button" className="playlist-card" onClick={() => selectFavorite(f)}>
-                          {f.cover ? (
-                            <img src={f.cover} alt="" className="playlist-cover" loading="lazy" />
-                          ) : (
-                            <span className="playlist-cover playlist-cover-placeholder"><Icon name="favorite" size={30} /></span>
-                          )}
-                          <span className="playlist-name">{f.title}</span>
-                          {f.mediaCount != null && (
-                            <span className="playlist-count">{f.mediaCount} 个视频</span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
             )}
 
             {orderPanel?.kind === 'charts' && (
@@ -1121,23 +1253,48 @@ export function Mobile() {
             )}
 
             {orderPanel?.kind === 'artists' && (
-              <ul className="artist-grid">
-                {artistLoading && <li className="list-hint">加载中…</li>}
-                {!artistLoading && artists.length === 0 && <li className="list-hint">暂无歌手</li>}
-                {artists.map((a) => (
-                  <li key={a.id}>
-                    <button type="button" className="artist-card" onClick={() => selectArtist(a)}>
-                      {a.cover ? (
-                        <img src={a.cover} alt="" className="artist-avatar" loading="lazy" />
-                      ) : (
-                        <span className="artist-avatar artist-avatar-placeholder"><Icon name="artist" size={26} /></span>
-                      )}
-                      <span className="artist-name">{a.name}</span>
-                    </button>
-                  </li>
-                ))}
+              <>
+                {browseSource === 'local' && !artistLoading && (
+                  <div className="local-artist-filter">
+                    <input
+                      type="search"
+                      value={artistQuery}
+                      onChange={(event) => setArtistQuery(event.target.value)}
+                      placeholder="搜索歌手"
+                      aria-label="搜索本地歌手"
+                    />
+                    <span>
+                      {artistQuery.trim()
+                        ? `${visibleArtists.length} / ${artists.length} 位`
+                        : `${artists.length} 位歌手`}
+                    </span>
+                  </div>
+                )}
+                <ul className="artist-grid">
+                  {artistLoading && <li className="list-hint">加载中…</li>}
+                  {!artistLoading && visibleArtists.length === 0 && (
+                    <li className="list-hint">
+                      {artistQuery.trim() ? '没有找到匹配的歌手' : '暂无歌手'}
+                    </li>
+                  )}
+                  {visibleArtists.map((a) => (
+                    <li key={a.id}>
+                      <button type="button" className="artist-card" onClick={() => selectArtist(a)}>
+                        {a.cover ? (
+                          <img src={a.cover} alt="" className="artist-avatar" loading="lazy" />
+                        ) : (
+                          <span className="artist-avatar artist-avatar-placeholder"><Icon name="artist" size={26} /></span>
+                        )}
+                        <span className="artist-name">{a.name}</span>
+                        {a.trackCount != null && (
+                          <span className="artist-track-count">{a.trackCount} 首</span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
                 {artistHasMore && !artistLoading && (
-                  <li className="list-hint list-load-more">
+                  <div className="list-hint list-load-more">
                     <button
                       type="button"
                       className="btn-load-more"
@@ -1158,9 +1315,9 @@ export function Mobile() {
                     >
                       加载更多歌手
                     </button>
-                  </li>
+                  </div>
                 )}
-              </ul>
+              </>
             )}
 
             {orderPanel?.kind === 'playlists' && (
@@ -1229,11 +1386,7 @@ export function Mobile() {
               </>
             )}
 
-            {(!orderPanel ||
-              orderPanel.kind === 'artist' ||
-              orderPanel.kind === 'playlist' ||
-              orderPanel.kind === 'favorite' ||
-              orderMode === 'search') && (
+            {showTrackList && (
               <ul className="track-list">
                 {isTrackPanel ? (
                   <>
@@ -1439,6 +1592,80 @@ export function Mobile() {
           <span>历史</span>
         </button>
       </nav>
+
+      {favoriteConfigOpen && (
+        <div
+          className="favorite-config-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setFavoriteConfigOpen(false);
+          }}
+        >
+          <section
+            className="favorite-config-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="favorite-config-title"
+          >
+            <div className="favorite-config-head">
+              <div>
+                <h2 id="favorite-config-title">显示收藏夹</h2>
+                <p>勾选要在点歌页展示的 B 站收藏夹</p>
+              </div>
+              <button
+                type="button"
+                className="favorite-config-close"
+                onClick={() => setFavoriteConfigOpen(false)}
+                aria-label="关闭收藏夹配置"
+              >
+                ×
+              </button>
+            </div>
+
+            <ul className="favorite-config-list">
+              {biliFavorites.map((favorite) => {
+                const checked = favoriteDraft.includes(favorite.id);
+                return (
+                  <li key={favorite.id}>
+                    <label className={`favorite-config-item ${checked ? 'is-checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleFavoriteDraft(favorite.id)}
+                      />
+                      {favorite.cover ? (
+                        <img src={favorite.cover} alt="" className="favorite-config-cover" loading="lazy" />
+                      ) : (
+                        <span className="favorite-config-cover favorite-config-cover-placeholder">
+                          <Icon name="favorite" size={20} />
+                        </span>
+                      )}
+                      <span className="favorite-config-info">
+                        <strong>{favorite.title}</strong>
+                        {favorite.mediaCount != null && (
+                          <small>{favorite.mediaCount} 个视频</small>
+                        )}
+                      </span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="favorite-config-actions">
+              <button
+                type="button"
+                className="favorite-config-secondary"
+                onClick={() => setFavoriteDraft(biliFavorites.map((favorite) => favorite.id))}
+              >
+                全选
+              </button>
+              <button type="button" className="favorite-config-primary" onClick={saveFavoriteConfig}>
+                保存配置
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>
