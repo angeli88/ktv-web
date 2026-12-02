@@ -70,7 +70,7 @@ services:
       QQ_PYTHONPATH: /app/qqmusic_api
       CREDENTIAL_CHECK_INTERVAL_MS: "1800000"
       HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
-      KTV_FONT_NAME: ${KTV_FONT_NAME:-Source Han Sans SC}
+      KTV_FONT_NAME: ${KTV_FONT_NAME:-LXGW 975 Yuan SC}
     volumes:
       - ./server/data:/app/server/data
       - ${LOCAL_KTV_PATH:-/Users/li/KTV}:/data/ktv

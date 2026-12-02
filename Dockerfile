@@ -47,18 +47,22 @@ RUN set -eux; \
       apt-get update; \
       apt-get install -y --no-install-recommends curl; \
       rm -rf /var/lib/apt/lists/*; \
-      font_dir=/usr/local/share/fonts/source-han-sans; \
-      font_commit=6c709ca72d3d7c46ab42ebecc1a26e7d69595a37; \
+      font_dir=/usr/local/share/fonts/lxgw-975-yuan; \
+      font_commit=37b753f408b25d3ab3d25cbddb5dd9dacca0289a; \
       mkdir -p "$font_dir"; \
       curl -fsSL --retry 3 \
-        -o "$font_dir/SourceHanSansSC-Regular.otf" \
-        "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/$font_commit/OTF/SimplifiedChinese/SourceHanSansSC-Regular.otf"; \
+        -o "$font_dir/LXGW975YuanSC-400W.ttf" \
+        "https://raw.githubusercontent.com/lxgw/975maru/$font_commit/TTF/LXGW975YuanSC-400W.ttf"; \
       curl -fsSL --retry 3 \
-        -o "$font_dir/SourceHanSansSC-Bold.otf" \
-        "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/$font_commit/OTF/SimplifiedChinese/SourceHanSansSC-Bold.otf"; \
+        -o "$font_dir/LXGW975YuanSC-700W.ttf" \
+        "https://raw.githubusercontent.com/lxgw/975maru/$font_commit/TTF/LXGW975YuanSC-700W.ttf"; \
+      curl -fsSL --retry 3 \
+        -o "$font_dir/OFL.txt" \
+        "https://raw.githubusercontent.com/lxgw/975maru/$font_commit/OFL.txt"; \
       printf '%s  %s\n' \
-        "f1d8611151880c6c336aabeac4640ef434fa13cbfbf1ffe82d0a71b2a5637256" "$font_dir/SourceHanSansSC-Regular.otf" \
-        "df2b90f5bcc6d01dfc964cec5f6d535d6b6aebd26ed7fd79a9c1b3f2112fcb6b" "$font_dir/SourceHanSansSC-Bold.otf" \
+        "d14f5a453a221525f0db4887412712cbc03a84d0dc44ce2d22d51d1c136ed9a1" "$font_dir/LXGW975YuanSC-400W.ttf" \
+        "f392de4cba941f3c44c7770cfed7ac3c658b46b7e3a4b2546fe155010109d403" "$font_dir/LXGW975YuanSC-700W.ttf" \
+        "e9c4c62582807c250061e07ede99f4c0c7e1a7d536e621ec68d049f1f7ee0d81" "$font_dir/OFL.txt" \
         | sha256sum -c -; \
       fc-cache -f "$font_dir"; \
     fi
@@ -75,7 +79,7 @@ ENV PORT=5173
 ENV QQ_PYTHON=python3
 ENV QQ_PYTHONPATH=/app/qqmusic_api
 ENV KTV_PYTHON=/opt/ktv-venv/bin/python
-ENV KTV_FONT_NAME="Source Han Sans SC"
+ENV KTV_FONT_NAME="LXGW 975 Yuan SC"
 ENV HF_HOME=/data/ktv-models/huggingface
 ENV AUDIO_SEPARATOR_MODEL_DIR=/data/ktv-models/audio-separator
 ENV TORCH_HOME=/data/ktv-models/torch
