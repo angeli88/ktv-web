@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       apt-get update; \
       apt-get install -y --no-install-recommends \
         python3-venv python3-pip python3-dev build-essential \
-        libsamplerate0-dev libsndfile1 sox libsox-fmt-all; \
+        libsamplerate0-dev libsndfile1 sox libsox-fmt-all fonts-noto-cjk; \
       rm -rf /var/lib/apt/lists/*; \
       python3 -m venv /opt/ktv-venv; \
       /opt/ktv-venv/bin/pip install --upgrade pip setuptools wheel; \
@@ -54,6 +54,7 @@ ENV PORT=5173
 ENV QQ_PYTHON=python3
 ENV QQ_PYTHONPATH=/app/qqmusic_api
 ENV KTV_PYTHON=/opt/ktv-venv/bin/python
+ENV KTV_FONT_NAME="Noto Sans CJK SC"
 ENV HF_HOME=/data/ktv-models/huggingface
 ENV AUDIO_SEPARATOR_MODEL_DIR=/data/ktv-models/audio-separator
 ENV TORCH_HOME=/data/ktv-models/torch
